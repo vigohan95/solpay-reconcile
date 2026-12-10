@@ -1,0 +1,144 @@
+import { toBaseUnits, fromBaseUnits } from './tokens.js';
+
+const SOL_KEY = 'SOL';
+
+function accountKeys(tx) {
+  return tx.transaction.message.accountKeys.map((k) => (typeof k === 'string' ? k : k.pubkey));
+}
+
+/**
+ * Net balance change per owner per asset for one confirmed transaction, in base
+ * units. Built from pre/post balances, so it reflects what each wallet really
+ * ended up with: Token-2022 transfer fees, multi-instruction payments and
+ * payments routed through a program are all handled without decoding
+ * instructions. Returns Map<owner, Map<mintOrSOL, {delta, decimals, program}>>.
+ */
+export function balanceDeltas(tx) {
+  const out = new Map();
+  const add = (owner, asset, delta, decimals, program) => {
+    if (delta === 0n) return;
+    if (!out.has(owner)) out.set(owner, new Map());
+    const m = out.get(owner);
+    const cur = m.get(asset) ?? { delta: 0n, decimals, program };
+    cur.delta += delta;
+    m.set(asset, cur);
+  };
+
+  const meta = tx.meta;
+  const byIndex = new Map();
+  for (const b of meta.preTokenBalances ?? []) {
+    byIndex.set(b.accountIndex, { ...b, pre: BigInt(b.uiTokenAmount.amount), post: 0n });
+  }
+  for (const b of meta.postTokenBalances ?? []) {
+    const cur = byIndex.get(b.accountIndex) ?? { ...b, pre: 0n };
+    cur.post = BigInt(b.uiTokenAmount.amount);
+    cur.owner = b.owner ?? cur.owner;
+    byIndex.set(b.accountIndex, cur);
+  }
+  for (const b of byIndex.values()) {
+    add(b.owner, b.mint, b.post - b.pre, b.uiTokenAmount.decimals, b.programId ?? null);
+  }
+
+  const keys = accountKeys(tx);
+  keys.forEach((key, i) => {
+    add(key, SOL_KEY, BigInt(meta.postBalances[i]) - BigInt(meta.preBalances[i]), 9, null);
+  });
+  return out;
+}
+
+/** What `recipient` received of the invoice asset, and of anything else. */
+export function receivedBy(tx, recipient, invoice) {
+  const mine = balanceDeltas(tx).get(recipient) ?? new Map();
+  const asset = invoice.mint ?? SOL_KEY;
+  const received = mine.get(asset)?.delta ?? 0n;
+  const others = [...mine.entries()]
+    .filter(([k, v]) => k !== asset && v.delta > 0n)
+    .map(([mint, v]) => ({ mint, amount: fromBaseUnits(v.delta, v.decimals) }));
+  return { received: received > 0n ? received : 0n, others };
+}
+
+/**
+ * Units of the invoice mint that left senders but reached nobody's spendable
+ * balance in this transaction (a Token-2022 transfer fee withheld on the way).
+ */
+export function withheld(tx, mint) {
+  if (!mint) return 0n;
+  let sum = 0n;
+  for (const assets of balanceDeltas(tx).values()) sum += assets.get(mint)?.delta ?? 0n;
+  return sum < 0n ? -sum : 0n;
+}
+
+/**
+ * Classify one invoice against the transactions that reference it.
+ * `txs` is [{ signature, tx }], where tx is a getTransaction(jsonParsed) result
+ * or null if the node no longer has it.
+ */
+export function classify(invoice, txs) {
+  const due = toBaseUnits(invoice.amount, invoice.decimals);
+  const payments = [];
+  const wrong = [];
+  let failed = 0;
+  let missing = 0;
+  let total = 0n;
+  let fee = 0n;
+
+  for (const { signature, tx } of txs) {
+    if (!tx) { missing++; continue; }
+    if (tx.meta?.err) { failed++; continue; }
+    const { received, others } = receivedBy(tx, invoice.recipient, invoice);
+    if (received > 0n) {
+      const keys = accountKeys(tx);
+      payments.push({
+        signature,
+        payer: keys[0],
+        amount: fromBaseUnits(received, invoice.decimals),
+        blockTime: tx.blockTime ?? null,
+        slot: tx.slot ?? null,
+      });
+      total += received;
+      fee += withheld(tx, invoice.mint);
+    } else if (others.length) {
+      wrong.push({ signature, received: others });
+    }
+  }
+
+  let status;
+  if (total === 0n) status = wrong.length ? 'WRONG_TOKEN' : 'UNPAID';
+  else if (total < due) status = 'UNDERPAID';
+  else if (total === due) status = 'PAID';
+  else status = 'OVERPAID';
+
+  const flags = [];
+  if (payments.length > 1) flags.push(total > due ? 'DUPLICATE_PAYMENT' : 'SPLIT_PAYMENT');
+  if (fee > 0n) flags.push('TRANSFER_FEE_WITHHELD');
+  if (total > 0n && wrong.length) flags.push('ALSO_WRONG_TOKEN');
+  if (failed) flags.push('FAILED_ATTEMPTS');
+  if (missing) flags.push('TX_NOT_AVAILABLE');
+
+  return {
+    id: invoice.id,
+    status,
+    token: invoice.token,
+    due: invoice.amount,
+    received: fromBaseUnits(total, invoice.decimals),
+    difference: fromBaseUnits(total - due, invoice.decimals),
+    feeWithheld: fromBaseUnits(fee, invoice.decimals),
+    flags,
+    payments,
+    wrongToken: wrong,
+    failedAttempts: failed,
+  };
+}
+
+export function toCsv(results) {
+  const head = ['invoice', 'status', 'token', 'due', 'received', 'difference', 'fee_withheld', 'flags', 'payer', 'signatures', 'paid_at_utc'];
+  const esc = (v) => (/[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
+  const rows = results.map((r) => [
+    r.id, r.status, r.token, r.due, r.received, r.difference, r.feeWithheld,
+    r.flags.join(' '),
+    [...new Set(r.payments.map((p) => p.payer))].join(' '),
+    r.payments.map((p) => p.signature).join(' '),
+    r.payments.map((p) => (p.blockTime ? new Date(p.blockTime * 1000).toISOString() : '')).join(' '),
+  ]);
+  return [head, ...rows].map((r) => r.map(esc).join(',')).join('\n') + '\n';
+}

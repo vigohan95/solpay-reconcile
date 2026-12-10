@@ -1,0 +1,13 @@
+{
+  "name": "solpay-reconcile",
+  "version": "0.1.0",
+  "description": "Invoice-level reconciliation for Solana Pay stablecoin payments. Read-only: no keys, no signing.",
+  "type": "module",
+  "license": "MIT",
+  "bin": { "solpay-reconcile": "src/cli.js" },
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "test": "node --test",
+    "demo": "node src/cli.js demo"
+  }
+}
