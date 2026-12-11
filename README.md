@@ -22,7 +22,7 @@ Status: early MVP (CLI). Works against devnet and mainnet-beta public RPC. Not a
 | Transaction failed on chain, or the node pruned it | never counted; flags `FAILED_ATTEMPTS` / `TX_NOT_AVAILABLE` |
 | Nothing found | `UNPAID` |
 | Short, by any of the above | `due` prints a pay link for the rest on the same reference, grossed up if the mint takes a transfer fee |
-| Over | `due` names the wallet to refund and the amount, newest payment first |
+| Over | `due` names the wallet that sent each payment (a guess, see Limits) and the amount to refund, newest payment first |
 
 Output is a table, JSON, or a CSV ledger (one row per invoice: due, received, difference, fee withheld, payer, signatures, paid-at time).
 
@@ -39,7 +39,7 @@ It deliberately does not decode transfer instructions. The amount written in an 
 Requires Node.js 20 or newer. There are no dependencies and nothing to install.
 
 ```bash
-npm test            # 45 tests, offline, against recorded real transactions
+npm test            # 47 tests, offline, against recorded real transactions
 npm run demo        # end-to-end against public devnet data, read-only
 ```
 
@@ -80,7 +80,7 @@ node src/cli.js check --csv report.csv
 # A payment arrived without the reference? Link it by signature, then check again.
 node src/cli.js attach INV-001 <SIGNATURE>
 
-# What is still open: a link for the remainder of a short invoice, or who to refund on an overpaid one.
+# What is still open: a link for the remainder of a short invoice, or which wallet likely paid the excess.
 node src/cli.js due
 
 # Look at any transaction: who gained and lost what.
@@ -136,7 +136,6 @@ The refund was right. The CSV was not: its payer column for C-TWO listed the rel
 - `mainnet-usdg-swap.json`: a mainnet transaction in which a wallet ends up with +5 USDG (Token-2022) through a swap route, slot 474192253, recorded 2026-11-26.
 - `mainnet-bern-transfer-fee.json`: a mainnet BERN transfer, slot 480024026. The instruction says 99.38865; the recipient's balance went up by 96.71509. BERN is not a stablecoin. It is in the tests because it is a Token-2022 mint that really charges a transfer fee (269 bps at that epoch).
 - `devnet-reference-run.json`: 68 devnet transactions and the `getSignaturesForAddress` answers for 7 invoices. I sent these payments in SOL from a throwaway wallet on 2026-12-10 and 2026-12-11, each carrying its invoice's reference: exact, short, two parts, no reference, paid twice, paid too much, and one invoice paid in 60 installments.
-
 - `devnet-usdc-run.json`: five devnet payments in Circle's USDC (`4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU`, from its faucet) for three invoices, sent on 2026-12-11 with the invoice's reference: exact, deposit then the remainder `due` asked for, and one invoice paid by two wallets, the second through a fee payer that is not the sender.
 - `devnet-token-run.json`: nine devnet token payments for six invoices, sent on 2026-12-11 as `TransferChecked` with the invoice's reference, plus the two mint accounts as the node returned them. The mints are mine: `2uZD9tnyNWUZDFYn1cZ646ZiKAmZe7yEmScJyfbQsuVu` (plain SPL token, 6 decimals) and `HXUEXtr3qe5VZ5CDu1c6AJ4aZCAdcVudtK8EY6UZWDra` (Token-2022, 1% transfer fee, capped at 5). Exact, deposit then remainder, overpaid, face amount on the fee mint and its two top-ups, grossed-up amount, fee at the cap.
 
@@ -147,7 +146,13 @@ Still **synthetic**, and marked so in the test file: a duplicate built by presen
 ## Limits
 
 - Devnet only, for payments I sent myself. Circle's devnet USDC has been paid against a reference (five payments); the fee-mint behaviour was tested on a mint I created, since no real stablecoin charges a fee today. The mainnet USDG and BERN fixtures are other people's transactions, matched by signature.
-- The refund address is a guess: the wallet whose balance of the invoice token dropped the most in that transaction. Right for a wallet paying directly, also through a relayer. Wrong when the payment came out of an exchange withdrawal (that is the exchange's hot wallet), a payment processor, or a multisig vault, and only one wallet is named when several funded the same transaction. Check with the payer before sending a refund.
+- The refund address is a guess: the wallet whose balance of the invoice token dropped the most in that transaction. For a token sent straight from a wallet, with or without a relayer paying the fee, that is the payer. It is wrong when:
+  - the money came out of an exchange withdrawal (that is the exchange's hot wallet), a payment processor, or a multisig vault;
+  - the payer swapped into USDC through a DEX in the same transaction. The USDC left the pool's vault, so the pool gets named, not the customer;
+  - a SOL invoice is small and a relayer paid the fee and the rent for a new token account in the same transaction. One token account costs 0.00203928 SOL of rent on mainnet, so a relayed SOL payment under about 0.00205 SOL names the relayer;
+  - several wallets funded the same transaction. Only one is named.
+
+  Check with the payer before sending a refund.
 - `due` reads the fee from the mint at the moment you run it. If the fee authority changes it before the payer sends, the amount is off again. For the registry tokens `create` does not read the fee at all (USDG and PYUSD are at 0 today); only `--mint` and `due` do.
 - A refund on a fee mint is charged the fee too. `due` reports the excess that arrived, not what to send so the payer gets it back whole.
 - An invoice with many payments is slow on a public node: 63 transactions took 91 seconds on devnet because of the 10-calls-per-10-seconds limit. Nothing is cached between runs.
