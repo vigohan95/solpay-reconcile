@@ -2,9 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { encode, decode, isAddress } from '../src/base58.js';
-import { toBaseUnits, fromBaseUnits, TOKENS } from '../src/tokens.js';
+import { toBaseUnits, fromBaseUnits, TOKENS, mintInfo } from '../src/tokens.js';
+import { feeAt, feeOn, grossFor } from '../src/fees.js';
 import { createInvoice, payUrl, newReference } from '../src/invoice.js';
-import { classify, balanceDeltas, withheld, toCsv } from '../src/reconcile.js';
+import { classify, balanceDeltas, withheld, settle, toCsv } from '../src/reconcile.js';
 import { makeRpc, allSignaturesFor } from '../src/rpc.js';
 import { gather } from '../src/lookup.js';
 
@@ -275,4 +276,130 @@ test('a node that keeps answering 429 ends in an error, not a hang', async () =>
   const rpc = makeRpc('http://unused.invalid', { fetchImpl: async () => { n++; return reply(429, null); }, sleep: async () => {} });
   await assert.rejects(() => rpc('getSlot', []), /rate limited/);
   assert.equal(n, 4);
+});
+
+// Devnet, 2026-12-11: two mints I created (a plain 6-decimal SPL token, and a Token-2022 mint with
+// a 1% transfer fee capped at 5), six invoices, nine TransferChecked payments carrying references.
+const tok = fixture('devnet-token-run.json');
+const tokInvoice = (id) => structuredClone(tok.invoices.find((i) => i.id === id));
+const tokRpc = async (method, [arg]) => {
+  if (method === 'getAccountInfo') return tok.mints[arg] ?? { value: null };
+  if (method === 'getEpochInfo') return tok.epochInfo;
+  if (method === 'getTransaction') return tok.transactions[arg] ?? null;
+  return tok.signatures[arg] ?? [];
+};
+// Oldest first, so slicing replays the invoice as it stood after each payment.
+const tokTxs = (id) => tok.signatures[tokInvoice(id).reference].map((s) => ({ signature: s.signature, tx: tok.transactions[s.signature] })).reverse();
+const tokFee = async (id) => feeAt((await mintInfo(tokRpc, tokInvoice(id).mint)).transferFee, tok.epochInfo.epoch);
+const PAYER = '3AqVK4whPfnCCJ52hJvoHZ46MPsa8oRZaqaDgPtsipNX';
+
+test('mint info is read from chain: program, decimals, transfer fee', async () => {
+  const plain = await mintInfo(tokRpc, tokInvoice('U-EXACT').mint);
+  assert.deepEqual([plain.program, plain.decimals, plain.transferFee], ['spl-token', 6, null]);
+  const fee = await mintInfo(tokRpc, tokInvoice('F-NAIVE').mint);
+  assert.equal(fee.program, 'token-2022');
+  assert.deepEqual(await tokFee('F-NAIVE'), { bps: 100n, max: 5_000_000n });
+  await assert.rejects(() => mintInfo(tokRpc, PAYER), /not a token mint/);
+});
+
+test('the newer fee setting only applies from its epoch', () => {
+  const cfg = { olderTransferFee: { epoch: 10, maximumFee: 5, transferFeeBasisPoints: 0 }, newerTransferFee: { epoch: 12, maximumFee: 9, transferFeeBasisPoints: 250 } };
+  assert.deepEqual(feeAt(cfg, 11), { bps: 0n, max: 5n });
+  assert.deepEqual(feeAt(cfg, 12), { bps: 250n, max: 9n });
+  assert.equal(feeAt(null, 12), null);
+});
+
+test('fee arithmetic matches what devnet withheld', () => {
+  const fee = { bps: 100n, max: 5_000_000n };
+  assert.equal(feeOn(25_000_000n, fee), 250_000n);
+  assert.equal(feeOn(1n, fee), 1n); // rounds up, so one unit never arrives
+  assert.equal(feeOn(1_005_000_000n, fee), 5_000_000n);
+  assert.equal(grossFor(25_000_000n, fee), 25_252_526n);
+  assert.equal(grossFor(1_000_000_000n, fee), 1_005_000_000n);
+  assert.equal(grossFor(25_000_000n, null), 25_000_000n);
+  assert.equal(grossFor(7n, { bps: 10000n, max: 3n }), 10n);
+});
+
+test('grossFor is the smallest amount that delivers the net, across the cap boundary', () => {
+  const fee = { bps: 100n, max: 5_000_000n };
+  for (const net of [1n, 99n, 100n, 2_500n, 250_000n, 494_999_999n, 495_000_000n, 495_000_001n, 499_999_999n, 500_000_000n]) {
+    const g = grossFor(net, fee);
+    assert.ok(g - feeOn(g, fee) >= net, `${net}: ${g} delivers too little`);
+    assert.ok(g - 1n - feeOn(g - 1n, fee) < net, `${net}: ${g} is not the smallest`);
+  }
+});
+
+test('devnet SPL token: exact payment found by reference is PAID', () => {
+  const r = classify(tokInvoice('U-EXACT'), tokTxs('U-EXACT'));
+  assert.equal(r.status, 'PAID');
+  assert.equal(r.payments[0].from, PAYER);
+  assert.equal(settle(tokInvoice('U-EXACT'), r), null);
+});
+
+test('devnet SPL token: a deposit leaves a remainder link on the same reference, and paying it closes the invoice', () => {
+  const i = tokInvoice('U-PART');
+  const [first] = tokTxs('U-PART');
+  const r1 = classify(i, [first]);
+  assert.equal(r1.status, 'UNDERPAID');
+  const s = settle(i, r1);
+  assert.deepEqual(s, { action: 'collect', remainder: '25', send: '25' });
+  assert.ok(payUrl(i, s.send).includes(`amount=25&spl-token=${i.mint}&reference=${i.reference}`));
+  const r2 = classify(i, tokTxs('U-PART'));
+  assert.equal(r2.status, 'PAID');
+  assert.deepEqual(r2.flags, ['SPLIT_PAYMENT']);
+});
+
+test('devnet SPL token: an overpayment names who to refund and how much', () => {
+  const i = tokInvoice('U-OVER');
+  const r = classify(i, tokTxs('U-OVER'));
+  assert.equal(r.status, 'OVERPAID');
+  assert.deepEqual(settle(i, r), { action: 'refund', excess: '2.5', refunds: [{ to: PAYER, amount: '2.5', signature: r.payments[0].signature }] });
+});
+
+test('devnet fee mint: sending the face amount arrives 1% short', () => {
+  const r = classify(tokInvoice('F-NAIVE'), tokTxs('F-NAIVE').slice(0, 1));
+  assert.equal(r.status, 'UNDERPAID');
+  assert.equal(r.received, '24.75');
+  assert.equal(r.feeWithheld, '0.25');
+  assert.deepEqual(r.flags, ['TRANSFER_FEE_WITHHELD']);
+});
+
+test('devnet fee mint: topping up by the shortfall is short again, the grossed-up remainder closes it', async () => {
+  const i = tokInvoice('F-NAIVE');
+  const fee = await tokFee('F-NAIVE');
+  const txs = tokTxs('F-NAIVE');
+  assert.deepEqual(settle(i, classify(i, txs.slice(0, 1)), fee), { action: 'collect', remainder: '0.25', send: '0.252526' });
+  const r2 = classify(i, txs.slice(0, 2)); // I sent 0.25 here on purpose
+  assert.equal(r2.difference, '-0.0025');
+  assert.deepEqual(settle(i, r2, fee), { action: 'collect', remainder: '0.0025', send: '0.002526' });
+  const r3 = classify(i, txs); // then the 0.002526 the tool asked for
+  assert.equal(r3.status, 'PAID');
+  assert.equal(r3.received, '25');
+  assert.equal(r3.payments.length, 3);
+});
+
+test('devnet fee mint: paying the grossed-up amount lands exactly, also when the fee hits its cap', async () => {
+  const fee = await tokFee('F-GROSS');
+  for (const [id, sent, withheldFee] of [['F-GROSS', 25_252_526n, '0.252526'], ['F-CAP', 1_005_000_000n, '5']]) {
+    const i = tokInvoice(id);
+    assert.equal(grossFor(toBaseUnits(i.amount, i.decimals), fee), sent);
+    const r = classify(i, tokTxs(id));
+    assert.equal(r.status, 'PAID');
+    assert.equal(r.feeWithheld, withheldFee);
+  }
+});
+
+test('an overpayment made of two payments is refunded newest first', () => {
+  const i = runInvoice('INV-DUP');
+  const r = classify(i, run.signatures[i.reference].map((s) => ({ signature: s.signature, tx: run.transactions[s.signature] })));
+  const s = settle(i, r);
+  assert.equal(s.excess, '0.05');
+  assert.equal(s.refunds.length, 1);
+  assert.equal(s.refunds[0].signature, [...r.payments].sort((a, b) => b.slot - a.slot)[0].signature);
+});
+
+test('a custom mint invoice keeps its own decimals and symbol', () => {
+  const i = createInvoice({ id: 'C-1', recipient: DEV_TO, amount: '1.5', custom: { symbol: 'tUSD', mint: tokInvoice('U-EXACT').mint, decimals: 6 } });
+  assert.equal(i.token, 'tUSD');
+  assert.throws(() => createInvoice({ id: 'C-2', recipient: DEV_TO, amount: '1.0000001', custom: { symbol: 'tUSD', mint: i.mint, decimals: 6 } }), /more than 6 decimals/);
 });
