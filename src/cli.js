@@ -58,10 +58,10 @@ async function checkAll(invoices) {
 }
 
 /** The transfer fee a mint charges right now, or null. Read live: the fee authority can change it. */
-async function feeFor(inv) {
+async function feeFor(inv, known) {
   if (!inv.mint) return null;
   const rpc = rpcFor(inv.cluster);
-  const { transferFee } = await mintInfo(rpc, inv.mint);
+  const { transferFee } = known ?? await mintInfo(rpc, inv.mint);
   const fee = transferFee && feeAt(transferFee, (await rpc('getEpochInfo', [])).epoch);
   return fee && fee.bps > 0n ? fee : null;
 }
@@ -148,14 +148,14 @@ async function main() {
   if (cmd === 'create') {
     const list = load();
     if (list.some((i) => i.id === opt.id)) throw new Error(`invoice ${opt.id} already exists`);
-    let custom;
+    let custom, m;
     if (opt.mint) {
-      const m = await mintInfo(rpcFor(opt.cluster), opt.mint);
+      m = await mintInfo(rpcFor(opt.cluster), opt.mint);
       custom = { symbol: opt.token ?? opt.mint.slice(0, 4), mint: m.mint, decimals: m.decimals };
     }
     const inv = createInvoice({ id: opt.id, recipient: opt.to, amount: opt.amount, token: opt.token ?? 'USDC', cluster: opt.cluster, label: opt.label, memo: opt.memo, custom });
     save([...list, inv]);
-    const fee = opt.mint ? await feeFor(inv) : null;
+    const fee = m ? await feeFor(inv, m) : null;
     const send = fromBaseUnits(grossFor(toBaseUnits(inv.amount, inv.decimals), fee), inv.decimals);
     console.log(`created ${inv.id}: ${inv.amount} ${inv.token} on ${inv.cluster}\nreference ${inv.reference}`);
     if (send !== inv.amount) console.log(`mint withholds ${feeText(fee, inv)}: the link asks for ${send} so that ${inv.amount} arrives`);

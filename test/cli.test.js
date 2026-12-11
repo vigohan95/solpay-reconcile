@@ -1,0 +1,72 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { execFile } from 'node:child_process';
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const CLI = fileURLToPath(new URL('../src/cli.js', import.meta.url));
+const fixture = (name) => JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8'));
+
+// A local JSON-RPC node that answers from a recorded run and counts what it was asked.
+async function node(run) {
+  const calls = [];
+  const server = createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      const { id, method, params: [arg] } = JSON.parse(body);
+      calls.push(method);
+      const result =
+        method === 'getAccountInfo' ? run.mints?.[arg] ?? { value: null }
+        : method === 'getEpochInfo' ? run.epochInfo
+        : method === 'getTransaction' ? run.transactions[arg] ?? null
+        : run.signatures[arg] ?? [];
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ jsonrpc: '2.0', id, result }));
+    });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  return { url: `http://127.0.0.1:${server.address().port}`, calls, close: () => server.close() };
+}
+
+function cli(args, cwd) {
+  return new Promise((resolve, reject) => {
+    execFile(process.execPath, [CLI, ...args], { cwd }, (err, stdout, stderr) => (err ? reject(new Error(stderr || err.message)) : resolve(stdout)));
+  });
+}
+
+test('cli create --mint reads the mint once and asks for the grossed-up amount', async (t) => {
+  const run = fixture('devnet-token-run.json');
+  const rpc = await node(run);
+  const dir = mkdtempSync(join(tmpdir(), 'solpay-'));
+  t.after(() => { rpc.close(); rmSync(dir, { recursive: true, force: true }); });
+
+  const out = await cli(['create', '--id', 'X-1', '--to', run.invoices[0].recipient, '--amount', '25',
+    '--mint', 'HXUEXtr3qe5VZ5CDu1c6AJ4aZCAdcVudtK8EY6UZWDra', '--token', 'tFEE', '--rpc', rpc.url], dir);
+  assert.match(out, /the link asks for 25\.252526 so that 25 arrives/);
+  assert.match(out, /amount=25\.252526&spl-token=HXUEXtr3/);
+  assert.deepEqual(rpc.calls, ['getAccountInfo', 'getEpochInfo']);
+  assert.equal(JSON.parse(readFileSync(join(dir, 'invoices.json'), 'utf8'))[0].amount, '25');
+});
+
+test('cli check --csv and due on the Circle devnet USDC run', async (t) => {
+  const run = fixture('devnet-usdc-run.json');
+  const rpc = await node(run);
+  const dir = mkdtempSync(join(tmpdir(), 'solpay-'));
+  t.after(() => { rpc.close(); rmSync(dir, { recursive: true, force: true }); });
+  writeFileSync(join(dir, 'invoices.json'), JSON.stringify(run.invoices));
+
+  const check = await cli(['check', '--csv', 'report.csv', '--rpc', rpc.url], dir);
+  assert.match(check, /C-EXACT\s+PAID/);
+  assert.match(check, /C-DEPOSIT\s+PAID .* SPLIT_PAYMENT/);
+  assert.match(check, /C-TWO\s+OVERPAID\s+1 USDC\s+1\.7\s+0\.7/);
+  const row = readFileSync(join(dir, 'report.csv'), 'utf8').split('\n').find((l) => l.startsWith('C-TWO'));
+  assert.ok(!row.includes('7saFJ3wd'), 'payer column must not name the fee payer');
+
+  const due = await cli(['due', '--rpc', rpc.url], dir);
+  assert.match(due, /refund 0\.5 to HyQ1A4iXetcko2NPPJidQJ9DjhFaWD6Kse4izJDPbYMJ/);
+  assert.match(due, /refund 0\.2 to 3AqVK4whPfnCCJ52hJvoHZ46MPsa8oRZaqaDgPtsipNX/);
+});
