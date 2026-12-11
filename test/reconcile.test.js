@@ -5,7 +5,8 @@ import { encode, decode, isAddress } from '../src/base58.js';
 import { toBaseUnits, fromBaseUnits, TOKENS } from '../src/tokens.js';
 import { createInvoice, payUrl, newReference } from '../src/invoice.js';
 import { classify, balanceDeltas, withheld, toCsv } from '../src/reconcile.js';
-import { makeRpc } from '../src/rpc.js';
+import { makeRpc, allSignaturesFor } from '../src/rpc.js';
+import { gather } from '../src/lookup.js';
 
 const fixture = (name) => JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8'));
 
@@ -116,16 +117,21 @@ test('real mainnet Token-2022 transaction: USDG received through a swap route is
   assert.equal(classify(usdc, [{ signature: MAIN_SIG, tx: mainTx() }]).status, 'WRONG_TOKEN');
 });
 
-test('a withheld Token-2022 transfer fee shows up as UNDERPAID, not PAID', () => {
-  // Synthetic: take the real transfer and make the recipient's post-balance 10 units short,
-  // which is what a transfer fee does (the sender is still debited the full amount).
-  const tx = devTx();
-  const post = tx.meta.postTokenBalances.find((b) => b.owner === DEV_TO);
-  post.uiTokenAmount.amount = String(BigInt(post.uiTokenAmount.amount) - 10n);
-  const r = classify(inv(), [{ signature: DEV_SIG, tx }]);
+test('real mainnet transfer fee: the instruction says 99.38865 BERN, the recipient got 96.71509', () => {
+  // Recorded 2026-12-11 (slot 480024026). BERN is a Token-2022 mint charging 269 bps at that epoch.
+  const sig = '4xL54YNNS8um1c1bbtfncaQ4hKVkMyRjc44BtE6phb6LaktoQiZj2ZuHNbmwcvQ8RE3jbJjHSMJHreN1cNcw4xg1';
+  const tx = fixture('mainnet-bern-transfer-fee.json');
+  const sent = tx.transaction.message.instructions.find((i) => i.parsed?.type === 'transferChecked').parsed.info.tokenAmount;
+  assert.equal(sent.uiAmountString, '99.38865');
+  const bern = {
+    id: 'B-1', cluster: 'mainnet-beta', recipient: '69JhFttU9SWJd5jSb78gsk8MmeiRVwvyQT5tqfefhiSL', token: 'BERN',
+    mint: 'CKfatsPMUf8SkiURsDXs7eK6GWb4Jsd6UDbs7twMCWxo', decimals: 5, amount: sent.uiAmountString, attached: [],
+  };
+  const r = classify(bern, [{ signature: sig, tx }]);
   assert.equal(r.status, 'UNDERPAID');
-  assert.equal(r.difference, '-0.00001');
-  assert.equal(r.feeWithheld, '0.00001');
+  assert.equal(r.received, '96.71509');
+  assert.equal(r.difference, '-2.67356');
+  assert.equal(r.feeWithheld, '2.67356');
   assert.ok(r.flags.includes('TRANSFER_FEE_WITHHELD'));
 });
 
@@ -142,4 +148,131 @@ test('the RPC client refuses anything that is not a read', async () => {
   const rpc = makeRpc('http://unused.invalid', { fetchImpl: async () => { called = true; } });
   await assert.rejects(() => rpc('sendTransaction', ['AA==']), /refusing non-read RPC method/);
   assert.equal(called, false);
+});
+
+// Everything below replays what the public devnet RPC returned for payments I sent on
+// 2026-12-10 and 2026-12-11 from a throwaway wallet, each carrying its invoice's reference.
+const run = fixture('devnet-reference-run.json');
+const runInvoice = (id) => structuredClone(run.invoices.find((i) => i.id === id));
+const recorded = (calls = []) => async (method, [arg, opts]) => {
+  calls.push(method);
+  if (method === 'getTransaction') return run.transactions[arg] ?? null;
+  const all = run.signatures[arg] ?? [];
+  const from = opts.before ? all.findIndex((s) => s.signature === opts.before) + 1 : 0;
+  return all.slice(from, from + opts.limit);
+};
+const check = async (id, opts) => { const i = runInvoice(id); return classify(i, await gather(recorded(), i, opts)); };
+
+test('devnet, found by reference: exact payment is PAID', async () => {
+  const r = await check('INV-EXACT');
+  assert.equal(r.status, 'PAID');
+  assert.equal(r.payments.length, 1);
+  assert.equal(r.payments[0].slot, 531675358);
+});
+
+test('devnet, found by reference: 0.03 against 0.05 is UNDERPAID by 0.02', async () => {
+  const r = await check('INV-SHORT');
+  assert.equal(r.status, 'UNDERPAID');
+  assert.equal(r.difference, '-0.02');
+});
+
+test('devnet, found by reference: 0.06 + 0.04 settles a 0.1 invoice as a split', async () => {
+  const r = await check('INV-SPLIT');
+  assert.equal(r.status, 'PAID');
+  assert.deepEqual(r.flags, ['SPLIT_PAYMENT']);
+  assert.deepEqual(r.payments.map((p) => p.amount).sort(), ['0.04', '0.06']);
+});
+
+test('devnet: a transfer sent without the reference is invisible until attached', async () => {
+  const i = runInvoice('INV-NOREF');
+  const [sig] = i.attached;
+  i.attached = [];
+  assert.equal(classify(i, await gather(recorded(), i)).status, 'UNPAID');
+  i.attached = [sig];
+  const r = classify(i, await gather(recorded(), i));
+  assert.equal(r.status, 'PAID');
+  assert.equal(r.received, '0.02');
+});
+
+test('devnet, found by reference: the same invoice paid twice is OVERPAID and flagged', async () => {
+  const r = await check('INV-DUP');
+  assert.equal(r.status, 'OVERPAID');
+  assert.equal(r.difference, '0.05');
+  assert.deepEqual(r.flags, ['DUPLICATE_PAYMENT']);
+});
+
+test('devnet, found by reference: one payment above the amount is OVERPAID without a duplicate flag', async () => {
+  const r = await check('INV-OVER');
+  assert.equal(r.status, 'OVERPAID');
+  assert.equal(r.difference, '0.01');
+  assert.deepEqual(r.flags, []);
+});
+
+test('devnet: 60 installments on one reference add up to PAID', async () => {
+  const r = await check('INV-DRIP');
+  assert.equal(r.status, 'PAID');
+  assert.equal(r.payments.length, 60);
+  assert.equal(new Set(r.payments.map((p) => p.signature)).size, 60);
+});
+
+test('devnet: reading only the newest 50 signatures calls that same invoice UNDERPAID (the 0.1.0 bug)', async () => {
+  const i = runInvoice('INV-DRIP');
+  const newest = run.signatures[i.reference].slice(0, 50).map((s) => ({ signature: s.signature, tx: run.transactions[s.signature] }));
+  const r = classify(i, newest);
+  assert.equal(r.status, 'UNDERPAID');
+  assert.equal(r.difference, '-0.01');
+});
+
+test('signature lookup pages with `before` until a short page', async () => {
+  const calls = [];
+  const ref = runInvoice('INV-DRIP').reference;
+  const sigs = await allSignaturesFor(recorded(calls), ref, 25);
+  assert.equal(sigs.length, 60);
+  assert.equal(calls.length, 3);
+  assert.deepEqual(sigs, run.signatures[ref]);
+  const exact = [];
+  assert.equal((await allSignaturesFor(recorded(exact), ref, 60)).length, 60);
+  assert.equal(exact.length, 2); // a full page cannot prove it was the last one
+});
+
+test('a signature both attached and found by reference is counted once', async () => {
+  const i = runInvoice('INV-DUP');
+  i.attached = [run.signatures[i.reference][0].signature];
+  assert.equal(classify(i, await gather(recorded(), i)).payments.length, 2);
+});
+
+test('a reference never picks up another invoice\'s payments', async () => {
+  const sets = run.invoices.map((i) => new Set(run.signatures[i.reference].map((s) => s.signature)));
+  const all = sets.flatMap((s) => [...s]);
+  assert.equal(new Set(all).size, all.length);
+  assert.equal(all.length, 67);
+});
+
+test('right reference, different recipient: nothing counts', async () => {
+  const i = runInvoice('INV-EXACT');
+  i.recipient = run.transactions[run.signatures[i.reference][0].signature].transaction.message.accountKeys[0].pubkey; // the payer
+  assert.equal(classify(i, await gather(recorded(), i)).status, 'UNPAID');
+});
+
+test('CSV row for the 60-installment invoice lists every signature', async () => {
+  const row = toCsv([await check('INV-DRIP')]).trim().split('\n')[1].split(',');
+  assert.equal(row[1], 'PAID');
+  assert.equal(row[9].split(' ').length, 60);
+});
+
+const reply = (status, body, headers = {}) => ({ status, headers: new Headers(headers), json: async () => body });
+
+test('on 429 the client waits as long as Retry-After says, then succeeds', async () => {
+  const waits = [];
+  const replies = [reply(429, null, { 'retry-after': '10' }), reply(200, { result: 7 })];
+  const rpc = makeRpc('http://unused.invalid', { fetchImpl: async () => replies.shift(), sleep: async (ms) => { waits.push(ms); } });
+  assert.equal(await rpc('getSlot', []), 7);
+  assert.deepEqual(waits, [10000]);
+});
+
+test('a node that keeps answering 429 ends in an error, not a hang', async () => {
+  let n = 0;
+  const rpc = makeRpc('http://unused.invalid', { fetchImpl: async () => { n++; return reply(429, null); }, sleep: async () => {} });
+  await assert.rejects(() => rpc('getSlot', []), /rate limited/);
+  assert.equal(n, 4);
 });
