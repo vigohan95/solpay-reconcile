@@ -21,6 +21,8 @@ Status: early MVP (CLI). Works against devnet and mainnet-beta public RPC. Not a
 | Payer sent a plain transfer without the reference | `attach <invoice> <signature>` links it, then it is classified like any other |
 | Transaction failed on chain, or the node pruned it | never counted; flags `FAILED_ATTEMPTS` / `TX_NOT_AVAILABLE` |
 | Nothing found | `UNPAID` |
+| Short, by any of the above | `due` prints a pay link for the rest on the same reference, grossed up if the mint takes a transfer fee |
+| Over | `due` names the wallet to refund and the amount, newest payment first |
 
 Output is a table, JSON, or a CSV ledger (one row per invoice: due, received, difference, fee withheld, payer, signatures, paid-at time).
 
@@ -37,7 +39,7 @@ It deliberately does not decode transfer instructions. The amount written in an 
 Requires Node.js 20 or newer. There are no dependencies and nothing to install.
 
 ```bash
-npm test            # 29 tests, offline, against recorded real transactions
+npm test            # 41 tests, offline, against recorded real transactions
 npm run demo        # end-to-end against public devnet data, read-only
 ```
 
@@ -78,11 +80,36 @@ node src/cli.js check --csv report.csv
 # A payment arrived without the reference? Link it by signature, then check again.
 node src/cli.js attach INV-001 <SIGNATURE>
 
+# What is still open: a link for the remainder of a short invoice, or who to refund on an overpaid one.
+node src/cli.js due
+
 # Look at any transaction: who gained and lost what.
 node src/cli.js inspect <SIGNATURE> --cluster mainnet-beta
 ```
 
-Tokens: `SOL` and `USDC` on devnet; `SOL`, `USDC`, `USDG`, `PYUSD` on mainnet-beta. Use `--rpc <url>` for your own RPC endpoint; the public endpoints are rate limited.
+Tokens: `SOL` and `USDC` on devnet; `SOL`, `USDC`, `USDG`, `PYUSD` on mainnet-beta. Any other SPL or Token-2022 mint works with `--mint <address>`; decimals and the transfer fee are read from the mint account. Use `--rpc <url>` for your own RPC endpoint; the public endpoints are rate limited.
+
+## Transfer fees and the remainder
+
+A Token-2022 mint can keep a cut of every transfer: `fee = min(ceil(amount * bps / 10000), maximumFee)`, withheld in the recipient's token account. So an invoice for 25 paid with 25 arrives short, and the obvious fix does not work either. On devnet, with a mint I set to 1%:
+
+```text
+sent 25         received 24.75      short 0.25
+sent 0.25       received 24.9975    short 0.0025
+sent 0.002526   received 25         PAID
+```
+
+The second line is me topping up by exactly the shortfall. The fee applies to the top-up too. `due` reads the mint's current fee and asks for the amount that makes the remainder arrive:
+
+```text
+F-NAIVE  UNDERPAID  0.25 tFEE still due
+  mint withholds 1% per transfer, at most 5: ask for 0.252526 so that 0.25 arrives
+  solana:AG24diz9dQn4RJBkjiBfH4LbUydmZRn4rDwra5Nfrx5N?amount=0.252526&spl-token=HXUEXtr3qe5VZ5CDu1c6AJ4aZCAdcVudtK8EY6UZWDra&reference=3QWoAmsERsitbRpoFPLGmEt2XuSmVP91Pg5xM18N1irM&label=Sent%20the%20face%20amount&memo=F-NAIVE
+```
+
+`create --mint` does the same for the first link: an invoice for 25 on that mint gets a link for 25.252526, and one for 1000 gets 1005 because the fee stops at its cap of 5. Both were paid on devnet and both landed on the exact amount.
+
+The remainder link reuses the invoice's reference, so the top-up is found and added to the same invoice.
 
 ## What is tested, and on what
 
@@ -93,13 +120,17 @@ Tokens: `SOL` and `USDC` on devnet; `SOL`, `USDC`, `USDG`, `PYUSD` on mainnet-be
 - `mainnet-bern-transfer-fee.json`: a mainnet BERN transfer, slot 480024026. The instruction says 99.38865; the recipient's balance went up by 96.71509. BERN is not a stablecoin. It is in the tests because it is a Token-2022 mint that really charges a transfer fee (269 bps at that epoch).
 - `devnet-reference-run.json`: 68 devnet transactions and the `getSignaturesForAddress` answers for 7 invoices. I sent these payments in SOL from a throwaway wallet on 2026-12-10 and 2026-12-11, each carrying its invoice's reference: exact, short, two parts, no reference, paid twice, paid too much, and one invoice paid in 60 installments.
 
-The 60-installment invoice is there because 0.1.0 got it wrong twice. `check` died on the public devnet node, which answers 429 after 10 `getTransaction` calls in 10 seconds and sends `Retry-After: 10`; the old client retried for under 4 seconds and gave up. Behind that, the lookup only read the newest 50 signatures, so it would have reported `UNDERPAID` by 0.01 SOL for an invoice that was paid in full. Both are fixed and both have a test.
+- `devnet-token-run.json`: nine devnet token payments for six invoices, sent on 2026-12-11 as `TransferChecked` with the invoice's reference, plus the two mint accounts as the node returned them. The mints are mine: `2uZD9tnyNWUZDFYn1cZ646ZiKAmZe7yEmScJyfbQsuVu` (plain SPL token, 6 decimals) and `HXUEXtr3qe5VZ5CDu1c6AJ4aZCAdcVudtK8EY6UZWDra` (Token-2022, 1% transfer fee, capped at 5). Exact, deposit then remainder, overpaid, face amount on the fee mint and its two top-ups, grossed-up amount, fee at the cap.
+
+The 60-installment invoice is there because 0.1.0 got it wrong twice. `check` died on the public devnet node, which answers 429 after 10 `getTransaction` calls in 10 seconds and sends `Retry-After: 10`; the old client retried four times and gave up before those 10 seconds were over. Behind that, the lookup only read the newest 50 signatures, so it would have reported `UNDERPAID` by 0.01 SOL for an invoice that was paid in full. Both are fixed and both have a test.
 
 Still **synthetic**, and marked so in the test file: a duplicate built by presenting the same USDC transfer twice, and a failed transaction (error field set by hand).
 
 ## Limits
 
-- The devnet reference runs were paid in SOL. No stablecoin payment carrying a reference has been run yet; the USDC, USDG and BERN fixtures are other people's transactions, matched by signature.
+- The token payments carrying a reference were made with two test mints I created on devnet, not with Circle's devnet USDC: its faucet sits behind a reCAPTCHA and I did not get any. Same token programs and the same `TransferChecked` instruction, but no real stablecoin has been paid against a reference yet. The USDC, USDG and BERN fixtures are other people's transactions, matched by signature.
+- `due` reads the fee from the mint at the moment you run it. If the fee authority changes it before the payer sends, the amount is off again. For the registry tokens `create` does not read the fee at all (USDG and PYUSD are at 0 today); only `--mint` and `due` do.
+- A refund on a fee mint is charged the fee too. `due` reports the excess that arrived, not what to send so the payer gets it back whole.
 - An invoice with many payments is slow on a public node: 63 transactions took 91 seconds on devnet because of the 10-calls-per-10-seconds limit. Nothing is cached between runs.
 - Any drop in the invoice mint's total across the transaction is reported as a withheld fee. A burn in the same transaction would be counted as one.
 - Public RPC nodes prune old transactions. Use an archival RPC for old invoices.
@@ -109,12 +140,13 @@ Still **synthetic**, and marked so in the test file: a duplicate built by presen
 ## Layout
 
 ```text
-src/cli.js         commands: create, list, attach, check, inspect, demo
+src/cli.js         commands: create, list, attach, check, due, inspect, demo
 src/invoice.js     invoice model, reference generation, Solana Pay URL
-src/reconcile.js   balance deltas, classification, CSV
+src/reconcile.js   balance deltas, classification, remainder and refund, CSV
+src/fees.js        Token-2022 transfer fee arithmetic
 src/lookup.js      reference lookup with paging, plus attached signatures
 src/rpc.js         read-only JSON-RPC client, waits out 429s
-src/tokens.js      mint registry, exact amount conversion
+src/tokens.js      mint registry, mint info from chain, exact amount conversion
 src/base58.js      base58 without dependencies
 test/              node:test suite and recorded fixtures
 ```
