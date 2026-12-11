@@ -4,6 +4,7 @@ import { parseArgs } from 'node:util';
 import { createInvoice, payUrl } from './invoice.js';
 import { classify, balanceDeltas, toCsv } from './reconcile.js';
 import { makeRpc, signaturesFor, transaction } from './rpc.js';
+import { gather } from './lookup.js';
 import { RPC, TOKENS, fromBaseUnits } from './tokens.js';
 
 const HELP = `solpay-reconcile - invoice-level reconciliation for Solana Pay payments
@@ -38,15 +39,6 @@ const rpcFor = (cluster) => {
   if (!url) throw new Error(`unknown cluster: ${cluster}`);
   return makeRpc(url);
 };
-
-async function gather(rpc, inv) {
-  const sigs = new Set();
-  for (const s of await signaturesFor(rpc, inv.reference)) sigs.add(s.signature);
-  for (const s of inv.attached ?? []) sigs.add(s);
-  const txs = [];
-  for (const signature of sigs) txs.push({ signature, tx: await transaction(rpc, signature) });
-  return txs;
-}
 
 function table(results) {
   const rows = [['INVOICE', 'STATUS', 'DUE', 'RECEIVED', 'DIFF', 'TXS', 'FLAGS']].concat(
