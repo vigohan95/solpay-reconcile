@@ -1,4 +1,5 @@
 import { toBaseUnits, fromBaseUnits } from './tokens.js';
+import { grossFor } from './fees.js';
 
 const SOL_KEY = 'SOL';
 
@@ -68,6 +69,17 @@ export function withheld(tx, mint) {
   return sum < 0n ? -sum : 0n;
 }
 
+/** The wallet whose balance of the invoice asset dropped the most: where a refund should go. */
+function sender(tx, asset, recipient) {
+  let who = null;
+  let low = 0n;
+  for (const [owner, assets] of balanceDeltas(tx)) {
+    const d = assets.get(asset)?.delta ?? 0n;
+    if (owner !== recipient && d < low) { who = owner; low = d; }
+  }
+  return who;
+}
+
 /**
  * Classify one invoice against the transactions that reference it.
  * `txs` is [{ signature, tx }], where tx is a getTransaction(jsonParsed) result
@@ -91,6 +103,7 @@ export function classify(invoice, txs) {
       payments.push({
         signature,
         payer: keys[0],
+        from: sender(tx, invoice.mint ?? SOL_KEY, invoice.recipient) ?? keys[0],
         amount: fromBaseUnits(received, invoice.decimals),
         blockTime: tx.blockTime ?? null,
         slot: tx.slot ?? null,
@@ -128,6 +141,30 @@ export function classify(invoice, txs) {
     wrongToken: wrong,
     failedAttempts: failed,
   };
+}
+
+/**
+ * What closes an invoice that is not clean. Short: the amount to ask for next,
+ * grossed up when the mint withholds a transfer fee (`fee` is { bps, max } or
+ * null). Over: who gets the excess back, newest payment first.
+ */
+export function settle(invoice, result, fee = null) {
+  const d = invoice.decimals;
+  const diff = toBaseUnits(result.received, d) - toBaseUnits(invoice.amount, d);
+  if (diff === 0n) return null;
+  if (diff < 0n) {
+    return { action: 'collect', remainder: fromBaseUnits(-diff, d), send: fromBaseUnits(grossFor(-diff, fee), d) };
+  }
+  let left = diff;
+  const refunds = [];
+  for (const p of [...result.payments].sort((a, b) => (b.slot ?? 0) - (a.slot ?? 0))) {
+    if (left === 0n) break;
+    const paid = toBaseUnits(p.amount, d);
+    const back = paid < left ? paid : left;
+    refunds.push({ to: p.from, amount: fromBaseUnits(back, d), signature: p.signature });
+    left -= back;
+  }
+  return { action: 'refund', excess: fromBaseUnits(diff, d), refunds };
 }
 
 export function toCsv(results) {

@@ -22,6 +22,21 @@ export const RPC = {
   devnet: 'https://api.devnet.solana.com',
 };
 
+const PROGRAMS = {
+  TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA: 'spl-token',
+  TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb: 'token-2022',
+};
+
+/** Decimals, token program and transfer-fee settings of any mint, read from chain. */
+export async function mintInfo(rpc, mint) {
+  const res = await rpc('getAccountInfo', [mint, { encoding: 'jsonParsed', commitment: 'confirmed' }]);
+  const v = res?.value;
+  const info = v?.data?.parsed?.info;
+  if (!v || v.data?.parsed?.type !== 'mint' || !PROGRAMS[v.owner]) throw new Error(`${mint} is not a token mint on this cluster`);
+  const ext = (info.extensions ?? []).find((e) => e.extension === 'transferFeeConfig');
+  return { mint, decimals: info.decimals, program: PROGRAMS[v.owner], transferFee: ext?.state ?? null };
+}
+
 export function resolveToken(cluster, symbol) {
   const t = TOKENS[cluster]?.[symbol.toUpperCase()];
   if (!t) {

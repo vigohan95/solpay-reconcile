@@ -2,18 +2,21 @@
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { createInvoice, payUrl } from './invoice.js';
-import { classify, balanceDeltas, toCsv } from './reconcile.js';
+import { classify, balanceDeltas, settle, toCsv } from './reconcile.js';
 import { makeRpc, signaturesFor, transaction } from './rpc.js';
 import { gather } from './lookup.js';
-import { RPC, TOKENS, fromBaseUnits } from './tokens.js';
+import { RPC, TOKENS, fromBaseUnits, toBaseUnits, mintInfo } from './tokens.js';
+import { feeAt, grossFor } from './fees.js';
 
 const HELP = `solpay-reconcile - invoice-level reconciliation for Solana Pay payments
 Read-only: it never holds a key, never signs, never sends a transaction.
 
   create  --id INV-1 --to <wallet> --amount 25 [--token USDC] [--cluster devnet] [--label "Acme"]
+          --mint <address> takes any SPL or Token-2022 mint; decimals and transfer fee are read from chain
   list
   attach  <invoice-id> <signature>     link a payment that was sent without the reference
   check   [--csv report.csv] [--json]  look every invoice up on chain and classify it
+  due                                  for every invoice that is short or over: the link for the rest, or who to refund
   inspect <signature> [--cluster devnet]   show who gained/lost what in one transaction
   demo                                 end-to-end run against public devnet data
 
@@ -24,7 +27,7 @@ const { values: opt, positionals } = parseArgs({
   allowPositionals: true,
   options: {
     id: { type: 'string' }, to: { type: 'string' }, amount: { type: 'string' },
-    token: { type: 'string', default: 'USDC' }, cluster: { type: 'string', default: 'devnet' },
+    token: { type: 'string' }, mint: { type: 'string' }, cluster: { type: 'string', default: 'devnet' },
     label: { type: 'string' }, memo: { type: 'string' }, file: { type: 'string', default: 'invoices.json' },
     rpc: { type: 'string' }, csv: { type: 'string' }, json: { type: 'boolean', default: false },
     help: { type: 'boolean', short: 'h', default: false },
@@ -52,6 +55,39 @@ async function checkAll(invoices) {
   const results = [];
   for (const inv of invoices) results.push(classify(inv, await gather(rpcFor(inv.cluster), inv)));
   return results;
+}
+
+/** The transfer fee a mint charges right now, or null. Read live: the fee authority can change it. */
+async function feeFor(inv) {
+  if (!inv.mint) return null;
+  const rpc = rpcFor(inv.cluster);
+  const { transferFee } = await mintInfo(rpc, inv.mint);
+  const fee = transferFee && feeAt(transferFee, (await rpc('getEpochInfo', [])).epoch);
+  return fee && fee.bps > 0n ? fee : null;
+}
+
+const feeText = (fee, inv) => `${Number(fee.bps) / 100}% per transfer, at most ${fromBaseUnits(fee.max, inv.decimals)}`;
+
+async function due() {
+  const invoices = load();
+  const results = await checkAll(invoices);
+  let open = 0;
+  for (const [i, r] of results.entries()) {
+    const inv = invoices[i];
+    const fee = r.status === 'OVERPAID' ? null : await feeFor(inv);
+    const s = settle(inv, r, fee);
+    if (!s) continue;
+    open++;
+    if (s.action === 'collect') {
+      console.log(`${r.id}  ${r.status}  ${s.remainder} ${r.token} still due`);
+      if (s.send !== s.remainder) console.log(`  mint withholds ${feeText(fee, inv)}: ask for ${s.send} so that ${s.remainder} arrives`);
+      console.log(`  ${payUrl(inv, s.send)}`);
+    } else {
+      console.log(`${r.id}  ${r.status}  ${s.excess} ${r.token} over`);
+      for (const f of s.refunds) console.log(`  refund ${f.amount} to ${f.to}  (paid in ${f.signature})`);
+    }
+  }
+  if (!open) console.log('nothing open: every invoice is paid exactly');
 }
 
 function describe(tx, cluster) {
@@ -112,9 +148,18 @@ async function main() {
   if (cmd === 'create') {
     const list = load();
     if (list.some((i) => i.id === opt.id)) throw new Error(`invoice ${opt.id} already exists`);
-    const inv = createInvoice({ id: opt.id, recipient: opt.to, amount: opt.amount, token: opt.token, cluster: opt.cluster, label: opt.label, memo: opt.memo });
+    let custom;
+    if (opt.mint) {
+      const m = await mintInfo(rpcFor(opt.cluster), opt.mint);
+      custom = { symbol: opt.token ?? opt.mint.slice(0, 4), mint: m.mint, decimals: m.decimals };
+    }
+    const inv = createInvoice({ id: opt.id, recipient: opt.to, amount: opt.amount, token: opt.token ?? 'USDC', cluster: opt.cluster, label: opt.label, memo: opt.memo, custom });
     save([...list, inv]);
-    console.log(`created ${inv.id}: ${inv.amount} ${inv.token} on ${inv.cluster}\nreference ${inv.reference}\n${payUrl(inv)}`);
+    const fee = opt.mint ? await feeFor(inv) : null;
+    const send = fromBaseUnits(grossFor(toBaseUnits(inv.amount, inv.decimals), fee), inv.decimals);
+    console.log(`created ${inv.id}: ${inv.amount} ${inv.token} on ${inv.cluster}\nreference ${inv.reference}`);
+    if (send !== inv.amount) console.log(`mint withholds ${feeText(fee, inv)}: the link asks for ${send} so that ${inv.amount} arrives`);
+    console.log(payUrl(inv, send));
   } else if (cmd === 'list') {
     for (const inv of load()) console.log(`${inv.id}  ${inv.amount} ${inv.token}  ${inv.cluster}  ${payUrl(inv)}`);
   } else if (cmd === 'attach') {
@@ -130,6 +175,8 @@ async function main() {
     if (opt.csv) writeFileSync(opt.csv, toCsv(results));
     console.log(opt.json ? JSON.stringify(results, null, 2) : table(results));
     if (opt.csv) console.log(`\nwrote ${opt.csv}`);
+  } else if (cmd === 'due') {
+    await due();
   } else if (cmd === 'inspect') {
     const tx = await transaction(rpcFor(opt.cluster), rest[0]);
     if (!tx) throw new Error('transaction not found on this cluster');

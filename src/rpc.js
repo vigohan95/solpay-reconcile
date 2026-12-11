@@ -1,5 +1,5 @@
 // Thin JSON-RPC client. Only read methods are ever called.
-const READ_ONLY = new Set(['getSignaturesForAddress', 'getTransaction', 'getAccountInfo', 'getSlot']);
+const READ_ONLY = new Set(['getSignaturesForAddress', 'getTransaction', 'getAccountInfo', 'getSlot', 'getEpochInfo']);
 
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 
