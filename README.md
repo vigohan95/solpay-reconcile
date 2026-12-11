@@ -39,7 +39,7 @@ It deliberately does not decode transfer instructions. The amount written in an 
 Requires Node.js 20 or newer. There are no dependencies and nothing to install.
 
 ```bash
-npm test            # 41 tests, offline, against recorded real transactions
+npm test            # 45 tests, offline, against recorded real transactions
 npm run demo        # end-to-end against public devnet data, read-only
 ```
 
@@ -111,6 +111,23 @@ F-NAIVE  UNDERPAID  0.25 tFEE still due
 
 The remainder link reuses the invoice's reference, so the top-up is found and added to the same invoice.
 
+## Circle's devnet USDC, and a fee paid by someone else
+
+Three invoices paid with USDC from Circle's devnet faucet, every transfer carrying its invoice's reference. The 6 USDC invoice got a 2 USDC deposit first; `due` printed a link for 4 on the same reference, I paid that link, and the invoice closed. On the 1 USDC invoice, I paid 1.2, then a second wallet paid 0.5. That second wallet held no SOL. A third wallet paid the transaction fee, the way a gasless relayer does.
+
+```text
+INVOICE    STATUS    DUE     RECEIVED  DIFF  TXS  FLAGS
+C-EXACT    PAID      5 USDC  5         0     1    -
+C-DEPOSIT  PAID      6 USDC  6         0     2    SPLIT_PAYMENT
+C-TWO      OVERPAID  1 USDC  1.7       0.7   2    DUPLICATE_PAYMENT
+
+C-TWO  OVERPAID  0.7 USDC over
+  refund 0.5 to HyQ1A4iXetcko2NPPJidQJ9DjhFaWD6Kse4izJDPbYMJ  (paid in 3gyeurf2...)
+  refund 0.2 to 3AqVK4whPfnCCJ52hJvoHZ46MPsa8oRZaqaDgPtsipNX  (paid in 39xVWD8h...)
+```
+
+The refund was right. The CSV was not: its payer column for C-TWO listed the relayer, `7saFJ3wd...`, and not the wallet that sent the 0.5, because it took the transaction's fee payer. A merchant reading that column would have asked the relayer about a payment it never made. The column now names the wallet whose USDC left; the fee payer is kept as `feePayer` in the JSON output.
+
 ## What is tested, and on what
 
 `test/fixtures/` holds real RPC responses, stored as returned:
@@ -120,6 +137,7 @@ The remainder link reuses the invoice's reference, so the top-up is found and ad
 - `mainnet-bern-transfer-fee.json`: a mainnet BERN transfer, slot 480024026. The instruction says 99.38865; the recipient's balance went up by 96.71509. BERN is not a stablecoin. It is in the tests because it is a Token-2022 mint that really charges a transfer fee (269 bps at that epoch).
 - `devnet-reference-run.json`: 68 devnet transactions and the `getSignaturesForAddress` answers for 7 invoices. I sent these payments in SOL from a throwaway wallet on 2026-12-10 and 2026-12-11, each carrying its invoice's reference: exact, short, two parts, no reference, paid twice, paid too much, and one invoice paid in 60 installments.
 
+- `devnet-usdc-run.json`: five devnet payments in Circle's USDC (`4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU`, from its faucet) for three invoices, sent on 2026-12-11 with the invoice's reference: exact, deposit then the remainder `due` asked for, and one invoice paid by two wallets, the second through a fee payer that is not the sender.
 - `devnet-token-run.json`: nine devnet token payments for six invoices, sent on 2026-12-11 as `TransferChecked` with the invoice's reference, plus the two mint accounts as the node returned them. The mints are mine: `2uZD9tnyNWUZDFYn1cZ646ZiKAmZe7yEmScJyfbQsuVu` (plain SPL token, 6 decimals) and `HXUEXtr3qe5VZ5CDu1c6AJ4aZCAdcVudtK8EY6UZWDra` (Token-2022, 1% transfer fee, capped at 5). Exact, deposit then remainder, overpaid, face amount on the fee mint and its two top-ups, grossed-up amount, fee at the cap.
 
 The 60-installment invoice is there because 0.1.0 got it wrong twice. `check` died on the public devnet node, which answers 429 after 10 `getTransaction` calls in 10 seconds and sends `Retry-After: 10`; the old client retried four times and gave up before those 10 seconds were over. Behind that, the lookup only read the newest 50 signatures, so it would have reported `UNDERPAID` by 0.01 SOL for an invoice that was paid in full. Both are fixed and both have a test.
@@ -128,7 +146,8 @@ Still **synthetic**, and marked so in the test file: a duplicate built by presen
 
 ## Limits
 
-- The token payments carrying a reference were made with two test mints I created on devnet, not with Circle's devnet USDC: its faucet sits behind a reCAPTCHA and I did not get any. Same token programs and the same `TransferChecked` instruction, but no real stablecoin has been paid against a reference yet. The USDC, USDG and BERN fixtures are other people's transactions, matched by signature.
+- Devnet only, for payments I sent myself. Circle's devnet USDC has been paid against a reference (five payments); the fee-mint behaviour was tested on a mint I created, since no real stablecoin charges a fee today. The mainnet USDG and BERN fixtures are other people's transactions, matched by signature.
+- The refund address is a guess: the wallet whose balance of the invoice token dropped the most in that transaction. Right for a wallet paying directly, also through a relayer. Wrong when the payment came out of an exchange withdrawal (that is the exchange's hot wallet), a payment processor, or a multisig vault, and only one wallet is named when several funded the same transaction. Check with the payer before sending a refund.
 - `due` reads the fee from the mint at the moment you run it. If the fee authority changes it before the payer sends, the amount is off again. For the registry tokens `create` does not read the fee at all (USDG and PYUSD are at 0 today); only `--mint` and `due` do.
 - A refund on a fee mint is charged the fee too. `due` reports the excess that arrived, not what to send so the payer gets it back whole.
 - An invoice with many payments is slow on a public node: 63 transactions took 91 seconds on devnet because of the 10-calls-per-10-seconds limit. Nothing is cached between runs.
