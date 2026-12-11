@@ -26,18 +26,18 @@ Output is a table, JSON, or a CSV ledger (one row per invoice: due, received, di
 
 ## How it decides
 
-1. Each invoice gets a fresh 32-byte Solana Pay `reference`. Wallets add it to the transfer as a read-only account, so `getSignaturesForAddress(reference)` finds the payment.
+1. Each invoice gets a fresh 32-byte Solana Pay `reference`. Wallets add it to the transfer as a read-only account, so `getSignaturesForAddress(reference)` finds the payment. The lookup pages through all of them.
 2. For each transaction, `getTransaction` (`jsonParsed`) gives pre and post balances. The tool sums the **recipient's net balance change** per asset from `preTokenBalances` / `postTokenBalances` (and `preBalances` / `postBalances` for SOL).
 3. It compares that net change with the amount due, in base units, with `BigInt`. No floats.
 
-It deliberately does not decode transfer instructions. The amount written in an instruction is what the payer *sent*; the balance change is what the merchant *got*. Those differ when a Token-2022 mint charges a transfer fee. USDG and PYUSD are Token-2022 mints with a `transferFeeConfig` extension (read from mainnet on 2026-11-26; the fee is currently 0 basis points, and the mint's fee authority can change it). Balance deltas also work unchanged for payments routed through a program and for both token programs.
+It deliberately does not decode transfer instructions. The amount written in an instruction is what the payer *sent*; the balance change is what the merchant *got*. Those differ when a Token-2022 mint charges a transfer fee. USDG and PYUSD are Token-2022 mints with a `transferFeeConfig` extension (read from mainnet on 2026-11-26; the fee is currently 0 basis points, and the mint's fee authority can change it). For a mint where the fee is not zero, see the BERN fixture below. Balance deltas also work unchanged for payments routed through a program and for both token programs.
 
 ## Quick start
 
 Requires Node.js 20 or newer. There are no dependencies and nothing to install.
 
 ```bash
-npm test            # 14 tests, offline, against recorded real transactions
+npm test            # 29 tests, offline, against recorded real transactions
 npm run demo        # end-to-end against public devnet data, read-only
 ```
 
@@ -86,17 +86,22 @@ Tokens: `SOL` and `USDC` on devnet; `SOL`, `USDC`, `USDG`, `PYUSD` on mainnet-be
 
 ## What is tested, and on what
 
-`test/fixtures/` holds two real transactions recorded on 2026-11-26:
+`test/fixtures/` holds real RPC responses, stored as returned:
 
-- `devnet-usdc-transfer.json`: a 0.001 USDC transfer on devnet (legacy SPL Token), slot 526547938.
-- `mainnet-usdg-swap.json`: a mainnet transaction in which a wallet ends up with +5 USDG (Token-2022) through a swap route, slot 474192253.
+- `devnet-usdc-transfer.json`: a 0.001 USDC transfer on devnet (legacy SPL Token), slot 526547938, recorded 2026-11-26.
+- `mainnet-usdg-swap.json`: a mainnet transaction in which a wallet ends up with +5 USDG (Token-2022) through a swap route, slot 474192253, recorded 2026-11-26.
+- `mainnet-bern-transfer-fee.json`: a mainnet BERN transfer, slot 480024026. The instruction says 99.38865; the recipient's balance went up by 96.71509. BERN is not a stablecoin. It is in the tests because it is a Token-2022 mint that really charges a transfer fee (269 bps at that epoch).
+- `devnet-reference-run.json`: 68 devnet transactions and the `getSignaturesForAddress` answers for 7 invoices. I sent these payments in SOL from a throwaway wallet on 2026-12-10 and 2026-12-11, each carrying its invoice's reference: exact, short, two parts, no reference, paid twice, paid too much, and one invoice paid in 60 installments.
 
-The PAID, UNDERPAID, WRONG_TOKEN, UNPAID and Token-2022 cases run on those transactions as recorded. Three cases are **synthetic** and say so in the test file: a duplicate (the same transfer presented twice), a failed transaction (error field set by hand), and a withheld transfer fee (recipient's post-balance reduced by hand, because no live stablecoin charges a non-zero fee today).
+The 60-installment invoice is there because 0.1.0 got it wrong twice. `check` died on the public devnet node, which answers 429 after 10 `getTransaction` calls in 10 seconds and sends `Retry-After: 10`; the old client retried for under 4 seconds and gave up. Behind that, the lookup only read the newest 50 signatures, so it would have reported `UNDERPAID` by 0.01 SOL for an invoice that was paid in full. Both are fixed and both have a test.
+
+Still **synthetic**, and marked so in the test file: a duplicate built by presenting the same USDC transfer twice, and a failed transaction (error field set by hand).
 
 ## Limits
 
-- The demo's PAID path uses a transaction attached by signature. A payment found through its own `reference` has not been exercised yet, because that needs someone to pay an invoice from a wallet. The steps are in "Use it with your own invoices".
-- `getSignaturesForAddress` is read at `confirmed` commitment, last 50 signatures per reference. No pagination yet.
+- The devnet reference runs were paid in SOL. No stablecoin payment carrying a reference has been run yet; the USDC, USDG and BERN fixtures are other people's transactions, matched by signature.
+- An invoice with many payments is slow on a public node: 63 transactions took 91 seconds on devnet because of the 10-calls-per-10-seconds limit. Nothing is cached between runs.
+- Any drop in the invoice mint's total across the transaction is reported as a withheld fee. A burn in the same transaction would be counted as one.
 - Public RPC nodes prune old transactions. Use an archival RPC for old invoices.
 - Invoices live in a local JSON file. No server, no accounts, no hosted page yet.
 - No fiat conversion, no tax logic.
@@ -107,7 +112,8 @@ The PAID, UNDERPAID, WRONG_TOKEN, UNPAID and Token-2022 cases run on those trans
 src/cli.js         commands: create, list, attach, check, inspect, demo
 src/invoice.js     invoice model, reference generation, Solana Pay URL
 src/reconcile.js   balance deltas, classification, CSV
-src/rpc.js         read-only JSON-RPC client
+src/lookup.js      reference lookup with paging, plus attached signatures
+src/rpc.js         read-only JSON-RPC client, waits out 429s
 src/tokens.js      mint registry, exact amount conversion
 src/base58.js      base58 without dependencies
 test/              node:test suite and recorded fixtures
