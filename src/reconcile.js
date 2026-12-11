@@ -102,8 +102,8 @@ export function classify(invoice, txs) {
       const keys = accountKeys(tx);
       payments.push({
         signature,
-        payer: keys[0],
         from: sender(tx, invoice.mint ?? SOL_KEY, invoice.recipient) ?? keys[0],
+        feePayer: keys[0],
         amount: fromBaseUnits(received, invoice.decimals),
         blockTime: tx.blockTime ?? null,
         slot: tx.slot ?? null,
@@ -173,7 +173,7 @@ export function toCsv(results) {
   const rows = results.map((r) => [
     r.id, r.status, r.token, r.due, r.received, r.difference, r.feeWithheld,
     r.flags.join(' '),
-    [...new Set(r.payments.map((p) => p.payer))].join(' '),
+    [...new Set(r.payments.map((p) => p.from))].join(' '),
     r.payments.map((p) => p.signature).join(' '),
     r.payments.map((p) => (p.blockTime ? new Date(p.blockTime * 1000).toISOString() : '')).join(' '),
   ]);
