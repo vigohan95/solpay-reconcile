@@ -403,3 +403,46 @@ test('a custom mint invoice keeps its own decimals and symbol', () => {
   assert.equal(i.token, 'tUSD');
   assert.throws(() => createInvoice({ id: 'C-2', recipient: DEV_TO, amount: '1.0000001', custom: { symbol: 'tUSD', mint: i.mint, decimals: 6 } }), /more than 6 decimals/);
 });
+
+// Devnet, 2026-12-11: Circle's devnet USDC from its faucet, three invoices, five payments carrying
+// references. The last one is sent by a wallet holding no SOL, with a second wallet paying the fee.
+const usdc = fixture('devnet-usdc-run.json');
+const usdcInvoice = (id) => structuredClone(usdc.invoices.find((i) => i.id === id));
+const usdcTxs = (id) => usdc.signatures[usdcInvoice(id).reference].map((s) => ({ signature: s.signature, tx: usdc.transactions[s.signature] })).reverse();
+const FRIEND = 'HyQ1A4iXetcko2NPPJidQJ9DjhFaWD6Kse4izJDPbYMJ';
+const RELAYER = '7saFJ3wdXiYqcduHq3UU6sLEZTa6HCsaTgENi5jWe6Kk';
+
+test('Circle devnet USDC, found by reference: exact payment is PAID', () => {
+  const i = usdcInvoice('C-EXACT');
+  assert.equal(i.mint, TOKENS.devnet.USDC.mint);
+  const r = classify(i, usdcTxs('C-EXACT'));
+  assert.equal(r.status, 'PAID');
+  assert.equal(r.payments[0].from, PAYER);
+});
+
+test('Circle devnet USDC: a 2 deposit on a 6 invoice asks for 4 more, and paying that link closes it', () => {
+  const i = usdcInvoice('C-DEPOSIT');
+  const txs = usdcTxs('C-DEPOSIT');
+  assert.deepEqual(settle(i, classify(i, txs.slice(0, 1))), { action: 'collect', remainder: '4', send: '4' });
+  const r = classify(i, txs);
+  assert.equal(r.status, 'PAID');
+  assert.deepEqual(r.flags, ['SPLIT_PAYMENT']);
+});
+
+test('two people overpay one invoice: the refund is split, newest first, each to the wallet whose USDC left', () => {
+  const i = usdcInvoice('C-TWO');
+  const r = classify(i, usdcTxs('C-TWO'));
+  assert.equal(r.status, 'OVERPAID');
+  assert.equal(r.received, '1.7');
+  const s = settle(i, r);
+  assert.equal(s.excess, '0.7');
+  assert.deepEqual(s.refunds.map((f) => [f.to, f.amount]), [[FRIEND, '0.5'], [PAYER, '0.2']]);
+});
+
+test('a payment whose fee was paid by someone else: the CSV names who sent the USDC, not the fee payer', () => {
+  const r = classify(usdcInvoice('C-TWO'), usdcTxs('C-TWO'));
+  const relayed = r.payments.find((p) => p.from === FRIEND);
+  assert.equal(relayed.feePayer, RELAYER);
+  const payers = toCsv([r]).trim().split('\n')[1].split(',')[8].split(' ');
+  assert.deepEqual(payers.sort(), [PAYER, FRIEND].sort());
+});
