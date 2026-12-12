@@ -22,7 +22,7 @@ Status: early MVP (CLI). Works against devnet and mainnet-beta public RPC. Not a
 | Transaction failed on chain, or the node pruned it | never counted; flags `FAILED_ATTEMPTS` / `TX_NOT_AVAILABLE` |
 | Nothing found | `UNPAID` |
 | Short, by any of the above | `due` prints a pay link for the rest on the same reference, grossed up if the mint takes a transfer fee |
-| Over | `due` names the wallet that sent each payment (a guess, see Limits) and the amount to refund, newest payment first. Flag `PAYER_NOT_SIGNER` when that wallet did not sign the transaction |
+| Over | `due` names the wallet that sent each payment (a guess, see Limits) and the amount to refund, newest payment first. Flag `PAYER_NOT_SIGNER`, and no plain refund line, when that wallet did not sign the transaction |
 
 Output is a table, JSON, or a CSV ledger (one row per invoice: due, received, difference, fee withheld, payer, signatures, paid-at time).
 
@@ -152,7 +152,7 @@ Still **synthetic**, and marked so in the test file: a duplicate built by presen
   - a SOL invoice is small and a relayer paid the fee and the rent for a new token account in the same transaction. One token account costs 0.00203928 SOL of rent on mainnet, so a relayed SOL payment under about 0.00205 SOL names the relayer;
   - several wallets funded the same transaction. Only one is named.
 
-  The swap case is now caught. Tokens leave a wallet only when it signs, or when a delegate it approved earlier signs. So when the named address is not among the transaction's signers, a program or a delegate moved the money, and `due` says so (flag `PAYER_NOT_SIGNER`). On the mainnet swap fixture, a wallet ends up with 4.999998 USDC; treated as payment for a 4 USDC invoice, the refund guess is `EPUHjse...`, a token account of the swap route that never signed. A multisig vault is caught the same way. The exchange withdrawal and the small relayed SOL payment are not: the hot wallet and the relayer both sign.
+  One check helps. On the mainnet swap fixture, a wallet ends up with 4.999998 USDC. Treated as payment for a hypothetical 4 USDC invoice, the refund guess is `EPUHjse...`, a token account on the swap route, and it never signed the transaction. `check` now flags that mismatch (`PAYER_NOT_SIGNER`) and `due` asks you to confirm the destination instead of printing a plain refund line. The same check should flag a program-controlled vault picked by the guess, but I have not tested one. It also fires on payments sent by a delegate or a native SPL multisig, where the wallet may still be the right one. It misses the exchange withdrawal and the small relayed SOL payment: the hot wallet and the relayer both sign. A signature is a clue, not proof of where a refund belongs.
 
   Check with the payer before sending a refund.
 - `due` reads the fee from the mint at the moment you run it. If the fee authority changes it before the payer sends, the amount is off again. For the registry tokens `create` does not read the fee at all (USDG and PYUSD are at 0 today); only `--mint` and `due` do.

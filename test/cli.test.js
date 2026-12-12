@@ -84,8 +84,9 @@ test('cli due warns when the refund address did not sign the payment', async (t)
   }]));
 
   const due = await cli(['due', '--rpc', rpc.url], dir);
-  assert.match(due, /refund 0\.999998 to EPUHjseXG3izk3MVUJ1PcyWT9xeBhtAnq8gUpq3j8Uni/);
-  assert.match(due, /did not sign the payment/);
+  assert.doesNotMatch(due, /refund 0\.999998 to /);
+  assert.match(due, /refund 0\.999998, confirm the destination first/);
+  assert.match(due, /candidate EPUHjseXG3izk3MVUJ1PcyWT9xeBhtAnq8gUpq3j8Uni did not sign this transaction/);
   const check = await cli(['check', '--rpc', rpc.url], dir);
   assert.match(check, /S-1\s+OVERPAID .* PAYER_NOT_SIGNER/);
 });

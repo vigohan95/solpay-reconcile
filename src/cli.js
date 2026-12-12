@@ -85,8 +85,12 @@ async function due() {
     } else {
       console.log(`${r.id}  ${r.status}  ${s.excess} ${r.token} over`);
       for (const f of s.refunds) {
-        console.log(`  refund ${f.amount} to ${f.to}  (paid in ${f.signature})`);
-        if (!f.signed) console.log('    that address did not sign the payment: a program (pool, vault, escrow) or a delegate moved the funds. Ask the payer where to refund.');
+        if (f.signed) {
+          console.log(`  refund ${f.amount} to ${f.to}  (paid in ${f.signature})`);
+        } else {
+          console.log(`  refund ${f.amount}, confirm the destination first  (paid in ${f.signature})`);
+          console.log(`    candidate ${f.to} did not sign this transaction. Ask the payer where to send the refund.`);
+        }
       }
     }
   }

@@ -110,7 +110,7 @@ export function classify(invoice, txs) {
       payments.push({
         signature,
         from,
-        // Funds that leave an address without its signature were moved by a program (pool, multisig vault, escrow) or a delegate.
+        // An address that did not sign was not the one authorising the payment, so it is a weak refund target.
         fromSigned: signers(tx).has(from),
         feePayer: keys[0],
         amount: fromBaseUnits(received, invoice.decimals),
