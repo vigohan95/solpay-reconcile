@@ -22,7 +22,7 @@ Status: early MVP (CLI). Works against devnet and mainnet-beta public RPC. Not a
 | Transaction failed on chain, or the node pruned it | never counted; flags `FAILED_ATTEMPTS` / `TX_NOT_AVAILABLE` |
 | Nothing found | `UNPAID` |
 | Short, by any of the above | `due` prints a pay link for the rest on the same reference, grossed up if the mint takes a transfer fee |
-| Over | `due` names the wallet that sent each payment (a guess, see Limits) and the amount to refund, newest payment first |
+| Over | `due` names the wallet that sent each payment (a guess, see Limits) and the amount to refund, newest payment first. Flag `PAYER_NOT_SIGNER` when that wallet did not sign the transaction |
 
 Output is a table, JSON, or a CSV ledger (one row per invoice: due, received, difference, fee withheld, payer, signatures, paid-at time).
 
@@ -39,7 +39,7 @@ It deliberately does not decode transfer instructions. The amount written in an 
 Requires Node.js 20 or newer. There are no dependencies and nothing to install.
 
 ```bash
-npm test            # 47 tests, offline, against recorded real transactions
+npm test            # 49 tests, offline, against recorded real transactions
 npm run demo        # end-to-end against public devnet data, read-only
 ```
 
@@ -151,6 +151,8 @@ Still **synthetic**, and marked so in the test file: a duplicate built by presen
   - the payer swapped into USDC through a DEX in the same transaction. The USDC left the pool's vault, so the pool gets named, not the customer;
   - a SOL invoice is small and a relayer paid the fee and the rent for a new token account in the same transaction. One token account costs 0.00203928 SOL of rent on mainnet, so a relayed SOL payment under about 0.00205 SOL names the relayer;
   - several wallets funded the same transaction. Only one is named.
+
+  The swap case is now caught. Tokens leave a wallet only when it signs, or when a delegate it approved earlier signs. So when the named address is not among the transaction's signers, a program or a delegate moved the money, and `due` says so (flag `PAYER_NOT_SIGNER`). On the mainnet swap fixture, a wallet ends up with 4.999998 USDC; treated as payment for a 4 USDC invoice, the refund guess is `EPUHjse...`, a token account of the swap route that never signed. A multisig vault is caught the same way. The exchange withdrawal and the small relayed SOL payment are not: the hot wallet and the relayer both sign.
 
   Check with the payer before sending a refund.
 - `due` reads the fee from the mint at the moment you run it. If the fee authority changes it before the payer sends, the amount is off again. For the registry tokens `create` does not read the fee at all (USDG and PYUSD are at 0 today); only `--mint` and `due` do.

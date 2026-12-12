@@ -70,3 +70,22 @@ test('cli check --csv and due on the Circle devnet USDC run', async (t) => {
   assert.match(due, /refund 0\.5 to HyQ1A4iXetcko2NPPJidQJ9DjhFaWD6Kse4izJDPbYMJ/);
   assert.match(due, /refund 0\.2 to 3AqVK4whPfnCCJ52hJvoHZ46MPsa8oRZaqaDgPtsipNX/);
 });
+
+test('cli due warns when the refund address did not sign the payment', async (t) => {
+  const sig = '2rJds6DekERyFEto7F3G1kXXTDJ4H2e8fKQNQB3hU9YYKUNhg338r2eFzLbsjsNY2oJ1ePN2Rrc8QQdoxVPtbuzG';
+  // No reference in a swap: the payment is attached by signature.
+  const run = { signatures: {}, transactions: { [sig]: fixture('mainnet-usdg-swap.json') } };
+  const rpc = await node(run);
+  const dir = mkdtempSync(join(tmpdir(), 'solpay-'));
+  t.after(() => { rpc.close(); rmSync(dir, { recursive: true, force: true }); });
+  writeFileSync(join(dir, 'invoices.json'), JSON.stringify([{
+    id: 'S-1', cluster: 'mainnet-beta', recipient: '38rQQdnYpBdJNLhJ1PjDvkFz9uuBPqssTURYPDy1gopg', token: 'USDC',
+    mint: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', decimals: 6, amount: '4', reference: 'CdWmvMm9nkW4p8DPsEc1XLVdvNg5w86ixK6RvVymDEEi', attached: [sig],
+  }]));
+
+  const due = await cli(['due', '--rpc', rpc.url], dir);
+  assert.match(due, /refund 0\.999998 to EPUHjseXG3izk3MVUJ1PcyWT9xeBhtAnq8gUpq3j8Uni/);
+  assert.match(due, /did not sign the payment/);
+  const check = await cli(['check', '--rpc', rpc.url], dir);
+  assert.match(check, /S-1\s+OVERPAID .* PAYER_NOT_SIGNER/);
+});

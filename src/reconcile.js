@@ -7,6 +7,12 @@ function accountKeys(tx) {
   return tx.transaction.message.accountKeys.map((k) => (typeof k === 'string' ? k : k.pubkey));
 }
 
+function signers(tx) {
+  const msg = tx.transaction.message;
+  if (typeof msg.accountKeys[0] === 'string') return new Set(msg.accountKeys.slice(0, msg.header.numRequiredSignatures));
+  return new Set(msg.accountKeys.filter((k) => k.signer).map((k) => k.pubkey));
+}
+
 /**
  * Net balance change per owner per asset for one confirmed transaction, in base
  * units. Built from pre/post balances, so it reflects what each wallet really
@@ -100,9 +106,12 @@ export function classify(invoice, txs) {
     const { received, others } = receivedBy(tx, invoice.recipient, invoice);
     if (received > 0n) {
       const keys = accountKeys(tx);
+      const from = sender(tx, invoice.mint ?? SOL_KEY, invoice.recipient) ?? keys[0];
       payments.push({
         signature,
-        from: sender(tx, invoice.mint ?? SOL_KEY, invoice.recipient) ?? keys[0],
+        from,
+        // Funds that leave an address without its signature were moved by a program (pool, multisig vault, escrow) or a delegate.
+        fromSigned: signers(tx).has(from),
         feePayer: keys[0],
         amount: fromBaseUnits(received, invoice.decimals),
         blockTime: tx.blockTime ?? null,
@@ -127,6 +136,7 @@ export function classify(invoice, txs) {
   if (total > 0n && wrong.length) flags.push('ALSO_WRONG_TOKEN');
   if (failed) flags.push('FAILED_ATTEMPTS');
   if (missing) flags.push('TX_NOT_AVAILABLE');
+  if (payments.some((p) => !p.fromSigned)) flags.push('PAYER_NOT_SIGNER');
 
   return {
     id: invoice.id,
@@ -161,7 +171,7 @@ export function settle(invoice, result, fee = null) {
     if (left === 0n) break;
     const paid = toBaseUnits(p.amount, d);
     const back = paid < left ? paid : left;
-    refunds.push({ to: p.from, amount: fromBaseUnits(back, d), signature: p.signature });
+    refunds.push({ to: p.from, signed: p.fromSigned, amount: fromBaseUnits(back, d), signature: p.signature });
     left -= back;
   }
   return { action: 'refund', excess: fromBaseUnits(diff, d), refunds };

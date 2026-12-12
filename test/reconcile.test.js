@@ -353,7 +353,7 @@ test('devnet SPL token: an overpayment names who to refund and how much', () => 
   const i = tokInvoice('U-OVER');
   const r = classify(i, tokTxs('U-OVER'));
   assert.equal(r.status, 'OVERPAID');
-  assert.deepEqual(settle(i, r), { action: 'refund', excess: '2.5', refunds: [{ to: PAYER, amount: '2.5', signature: r.payments[0].signature }] });
+  assert.deepEqual(settle(i, r), { action: 'refund', excess: '2.5', refunds: [{ to: PAYER, signed: true, amount: '2.5', signature: r.payments[0].signature }] });
 });
 
 test('devnet fee mint: sending the face amount arrives 1% short', () => {
@@ -443,6 +443,23 @@ test('a payment whose fee was paid by someone else: the CSV names who sent the U
   const r = classify(usdcInvoice('C-TWO'), usdcTxs('C-TWO'));
   const relayed = r.payments.find((p) => p.from === FRIEND);
   assert.equal(relayed.feePayer, RELAYER);
+  assert.ok(relayed.fromSigned, 'a relayed sender still signs for its own tokens');
+  assert.ok(!r.flags.includes('PAYER_NOT_SIGNER'));
   const payers = toCsv([r]).trim().split('\n')[1].split(',')[8].split(' ');
   assert.deepEqual(payers.sort(), [PAYER, FRIEND].sort());
+});
+
+test('real mainnet swap: USDC that left a program-controlled account names that account, flagged because it never signed', () => {
+  // Same mainnet transaction as above: 38rQ... swaps 5 USDG and ends up with 4.999998 USDC.
+  // Treat 38rQ... as a merchant whose 4 USDC invoice was paid by that swap.
+  const merchant = '38rQQdnYpBdJNLhJ1PjDvkFz9uuBPqssTURYPDy1gopg';
+  // A token account of the swap route, moved by the program (invoke_signed), not by any signer.
+  const pool = 'EPUHjseXG3izk3MVUJ1PcyWT9xeBhtAnq8gUpq3j8Uni';
+  const i = createInvoice({ id: 'S-1', recipient: merchant, amount: '4', token: 'USDC', cluster: 'mainnet-beta' });
+  const r = classify(i, [{ signature: MAIN_SIG, tx: mainTx() }]);
+  assert.equal(r.status, 'OVERPAID');
+  assert.equal(r.payments[0].from, pool);
+  assert.equal(r.payments[0].fromSigned, false);
+  assert.ok(r.flags.includes('PAYER_NOT_SIGNER'));
+  assert.deepEqual(settle(i, r).refunds, [{ to: pool, signed: false, amount: '0.999998', signature: MAIN_SIG }]);
 });
