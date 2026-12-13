@@ -90,3 +90,13 @@ test('cli due warns when the refund address did not sign the payment', async (t)
   const check = await cli(['check', '--rpc', rpc.url], dir);
   assert.match(check, /S-1\s+OVERPAID .* PAYER_NOT_SIGNER/);
 });
+
+test('cli inspect marks the accounts that signed', async (t) => {
+  const sig = '2rJds6DekERyFEto7F3G1kXXTDJ4H2e8fKQNQB3hU9YYKUNhg338r2eFzLbsjsNY2oJ1ePN2Rrc8QQdoxVPtbuzG';
+  const rpc = await node({ transactions: { [sig]: fixture('mainnet-usdg-swap.json') }, signatures: {} });
+  t.after(() => rpc.close());
+  const out = await cli(['inspect', sig, '--cluster', 'mainnet-beta', '--rpc', rpc.url]);
+  const line = (owner, asset) => out.split('\n').find((l) => l.includes(owner) && l.includes(asset));
+  assert.match(line('38rQQdnYpBdJNLhJ1PjDvkFz9uuBPqssTURYPDy1gopg', 'USDC'), /\+4\.999998 USDC .*signed$/);
+  assert.doesNotMatch(line('EPUHjseXG3izk3MVUJ1PcyWT9xeBhtAnq8gUpq3j8Uni', 'USDC'), /signed/);
+});

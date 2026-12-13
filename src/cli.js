@@ -2,7 +2,7 @@
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { createInvoice, payUrl } from './invoice.js';
-import { classify, balanceDeltas, settle, toCsv } from './reconcile.js';
+import { classify, balanceDeltas, settle, toCsv, signers } from './reconcile.js';
 import { makeRpc, signaturesFor, transaction } from './rpc.js';
 import { gather } from './lookup.js';
 import { RPC, TOKENS, fromBaseUnits, toBaseUnits, mintInfo } from './tokens.js';
@@ -17,7 +17,7 @@ Read-only: it never holds a key, never signs, never sends a transaction.
   attach  <invoice-id> <signature>     link a payment that was sent without the reference
   check   [--csv report.csv] [--json]  look every invoice up on chain and classify it
   due                                  for every invoice that is short or over: the link for the rest, or who to refund
-  inspect <signature> [--cluster devnet]   show who gained/lost what in one transaction
+  inspect <signature> [--cluster devnet]   show who gained/lost what in one transaction, and who signed it
   demo                                 end-to-end run against public devnet data
 
 Options: --file invoices.json   --rpc <url>   --cluster devnet|mainnet-beta
@@ -100,11 +100,12 @@ async function due() {
 function describe(tx, cluster) {
   const names = new Map(Object.values(TOKENS[cluster] ?? {}).filter((t) => t.mint).map((t) => [t.mint, t.symbol]));
   const lines = [];
+  const signed = signers(tx);
   for (const [owner, assets] of balanceDeltas(tx)) {
     for (const [asset, v] of assets) {
       const sign = v.delta > 0n ? '+' : '';
       const prog = v.program ? `  [${v.program.startsWith('Tokenz') ? 'token-2022' : 'spl-token'}]` : '';
-      lines.push(`  ${owner}  ${sign}${fromBaseUnits(v.delta, v.decimals)} ${names.get(asset) ?? asset}${prog}`);
+      lines.push(`  ${owner}  ${sign}${fromBaseUnits(v.delta, v.decimals)} ${names.get(asset) ?? asset}${prog}${signed.has(owner) ? '  signed' : ''}`);
     }
   }
   return lines.join('\n');

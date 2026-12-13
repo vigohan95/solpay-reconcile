@@ -39,7 +39,7 @@ It deliberately does not decode transfer instructions. The amount written in an 
 Requires Node.js 20 or newer. There are no dependencies and nothing to install.
 
 ```bash
-npm test            # 49 tests, offline, against recorded real transactions
+npm test            # 52 tests, offline, against recorded real transactions
 npm run demo        # end-to-end against public devnet data, read-only
 ```
 
@@ -83,7 +83,7 @@ node src/cli.js attach INV-001 <SIGNATURE>
 # What is still open: a link for the remainder of a short invoice, or which wallet likely paid the excess.
 node src/cli.js due
 
-# Look at any transaction: who gained and lost what.
+# Look at any transaction: who gained and lost what, and which of them signed it.
 node src/cli.js inspect <SIGNATURE> --cluster mainnet-beta
 ```
 
@@ -134,6 +134,7 @@ The refund was right. The CSV was not: its payer column for C-TWO listed the rel
 
 - `devnet-usdc-transfer.json`: a 0.001 USDC transfer on devnet (legacy SPL Token), slot 526547938, recorded 2026-11-26.
 - `mainnet-usdg-swap.json`: a mainnet transaction in which a wallet ends up with +5 USDG (Token-2022) through a swap route, slot 474192253, recorded 2026-11-26.
+- `mainnet-usdg-swap-raw.json`: the same swap fetched with `encoding: "json"` on 2026-12-13. That form lists 6 account keys in the message and 36 more under `meta.loadedAddresses`; the test checks both encodings give the same balance changes.
 - `mainnet-bern-transfer-fee.json`: a mainnet BERN transfer, slot 480024026. The instruction says 99.38865; the recipient's balance went up by 96.71509. BERN is not a stablecoin. It is in the tests because it is a Token-2022 mint that really charges a transfer fee (269 bps at that epoch).
 - `devnet-reference-run.json`: 68 devnet transactions and the `getSignaturesForAddress` answers for 7 invoices. I sent these payments in SOL from a throwaway wallet on 2026-12-10 and 2026-12-11, each carrying its invoice's reference: exact, short, two parts, no reference, paid twice, paid too much, and one invoice paid in 60 installments.
 - `devnet-usdc-run.json`: five devnet payments in Circle's USDC (`4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU`, from its faucet) for three invoices, sent on 2026-12-11 with the invoice's reference: exact, deposit then the remainder `due` asked for, and one invoice paid by two wallets, the second through a fee payer that is not the sender.
