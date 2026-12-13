@@ -3,11 +3,16 @@ import { grossFor } from './fees.js';
 
 const SOL_KEY = 'SOL';
 
+// With encoding "json" a v0 message lists only its static keys; the ones loaded from
+// lookup tables follow in meta, writable first, and balances are indexed over all of them.
 function accountKeys(tx) {
-  return tx.transaction.message.accountKeys.map((k) => (typeof k === 'string' ? k : k.pubkey));
+  const keys = tx.transaction.message.accountKeys;
+  if (typeof keys[0] !== 'string') return keys.map((k) => k.pubkey);
+  const loaded = tx.meta?.loadedAddresses;
+  return [...keys, ...(loaded?.writable ?? []), ...(loaded?.readonly ?? [])];
 }
 
-function signers(tx) {
+export function signers(tx) {
   const msg = tx.transaction.message;
   if (typeof msg.accountKeys[0] === 'string') return new Set(msg.accountKeys.slice(0, msg.header.numRequiredSignatures));
   return new Set(msg.accountKeys.filter((k) => k.signer).map((k) => k.pubkey));

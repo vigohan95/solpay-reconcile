@@ -5,7 +5,7 @@ import { encode, decode, isAddress } from '../src/base58.js';
 import { toBaseUnits, fromBaseUnits, TOKENS, mintInfo } from '../src/tokens.js';
 import { feeAt, feeOn, grossFor } from '../src/fees.js';
 import { createInvoice, payUrl, newReference } from '../src/invoice.js';
-import { classify, balanceDeltas, withheld, settle, toCsv } from '../src/reconcile.js';
+import { classify, balanceDeltas, withheld, settle, toCsv, signers } from '../src/reconcile.js';
 import { makeRpc, allSignaturesFor } from '../src/rpc.js';
 import { gather } from '../src/lookup.js';
 
@@ -462,4 +462,19 @@ test('real mainnet swap: USDC that left a program-controlled account names that 
   assert.equal(r.payments[0].fromSigned, false);
   assert.ok(r.flags.includes('PAYER_NOT_SIGNER'));
   assert.deepEqual(settle(i, r).refunds, [{ to: pool, signed: false, amount: '0.999998', signature: MAIN_SIG }]);
+});
+
+// The same mainnet swap fetched with encoding "json": 6 static keys, 36 more loaded from lookup tables.
+test('raw v0 json: balances of accounts loaded from lookup tables are counted', () => {
+  const raw = balanceDeltas(fixture('mainnet-usdg-swap-raw.json'));
+  const parsed = balanceDeltas(mainTx());
+  assert.equal(raw.get('C9jjhzojE16zJ296tEPinA35rB1okyMVspE7FnR4idMf')?.get('SOL')?.delta, 71031775n);
+  const flat = (m) => [...m].flatMap(([o, a]) => [...a].map(([k, v]) => `${o} ${k} ${v.delta}`)).sort();
+  assert.deepEqual(flat(raw), flat(parsed));
+});
+
+test('signers: the swap was signed by the wallet that received USDC, in both encodings', () => {
+  for (const tx of [mainTx(), fixture('mainnet-usdg-swap-raw.json')]) {
+    assert.deepEqual([...signers(tx)], ['38rQQdnYpBdJNLhJ1PjDvkFz9uuBPqssTURYPDy1gopg']);
+  }
 });
