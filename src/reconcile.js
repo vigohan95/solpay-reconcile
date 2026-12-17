@@ -80,8 +80,25 @@ export function withheld(tx, mint) {
   return sum < 0n ? -sum : 0n;
 }
 
-/** The wallet whose balance of the invoice asset dropped the most: where a refund should go. */
+// Amounts still come from balances. Only the name does not: a relayer that also pays rent for a new
+// account can lose more SOL than the customer did, so for SOL the source of the transfer wins.
+function solSender(tx, recipient) {
+  const all = [...tx.transaction.message.instructions, ...(tx.meta?.innerInstructions ?? []).flatMap((i) => i.instructions)];
+  let who = null;
+  let most = 0n;
+  for (const ix of all) {
+    const info = ix.program === 'system' && ix.parsed?.type?.startsWith('transfer') ? ix.parsed.info : null;
+    if (info?.destination === recipient && BigInt(info.lamports) > most) { who = info.source; most = BigInt(info.lamports); }
+  }
+  return who;
+}
+
+/** Where a refund should go: the wallet whose balance of the invoice asset dropped the most. */
 function sender(tx, asset, recipient) {
+  if (asset === SOL_KEY) {
+    const from = solSender(tx, recipient);
+    if (from) return from;
+  }
   let who = null;
   let low = 0n;
   for (const [owner, assets] of balanceDeltas(tx)) {

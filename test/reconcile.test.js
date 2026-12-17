@@ -478,3 +478,37 @@ test('signers: the swap was signed by the wallet that received USDC, in both enc
     assert.deepEqual([...signers(tx)], ['38rQQdnYpBdJNLhJ1PjDvkFz9uuBPqssTURYPDy1gopg']);
   }
 });
+
+// Devnet, 2026-12-17: two small SOL payments, each sent by FRIEND with RELAYER as fee payer, and RELAYER
+// paying rent for a new token account of FRIEND's in the same transaction (what a gasless wallet does
+// on a first payment). The rent was 0.000754475 SOL for a 165-byte token account that day.
+const relay = fixture('devnet-relay-run.json');
+const relayInvoice = (id) => structuredClone(relay.invoices.find((i) => i.id === id));
+const relayTxs = (id) => relay.signatures[relayInvoice(id).reference].map((s) => ({ signature: s.signature, tx: relay.transactions[s.signature] }));
+
+test('relayed SOL larger than the rent: the sender is named', () => {
+  const r = classify(relayInvoice('R-SMALL'), relayTxs('R-SMALL'));
+  assert.equal(r.status, 'OVERPAID');
+  assert.equal(r.payments[0].from, FRIEND);
+  assert.equal(r.payments[0].feePayer, RELAYER);
+});
+
+test('relayed SOL smaller than what the relayer spent: the refund goes to the sender, not the relayer', () => {
+  const i = relayInvoice('R-TINY');
+  const txs = relayTxs('R-TINY');
+  // The relayer lost more SOL than the payer in this transaction, which is what used to fool the guess.
+  const deltas = balanceDeltas(txs[0].tx);
+  assert.ok(deltas.get(RELAYER).get('SOL').delta < deltas.get(FRIEND).get('SOL').delta);
+  const r = classify(i, txs);
+  assert.equal(r.status, 'OVERPAID');
+  assert.equal(r.payments[0].from, FRIEND);
+  assert.deepEqual(settle(i, r).refunds.map((f) => [f.to, f.amount]), [[FRIEND, '0.0001']]);
+  assert.equal(toCsv([r]).trim().split('\n')[1].split(',')[8], FRIEND);
+});
+
+test('a SOL payment with no system transfer to the recipient falls back to the largest drop', () => {
+  const tx = structuredClone(relayTxs('R-TINY')[0].tx);
+  tx.transaction.message.instructions = tx.transaction.message.instructions.filter((ix) => ix.parsed?.type !== 'transfer');
+  const r = classify(relayInvoice('R-TINY'), [{ signature: 'x', tx }]);
+  assert.equal(r.payments[0].from, RELAYER);
+});

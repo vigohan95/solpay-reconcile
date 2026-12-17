@@ -39,7 +39,7 @@ It deliberately does not decode transfer instructions. The amount written in an 
 Requires Node.js 20 or newer. There are no dependencies and nothing to install.
 
 ```bash
-npm test            # 52 tests, offline, against recorded real transactions
+npm test            # 55 tests, offline, against recorded real transactions
 npm run demo        # end-to-end against public devnet data, read-only
 ```
 
@@ -128,6 +128,17 @@ C-TWO  OVERPAID  0.7 USDC over
 
 The refund was right. The CSV was not: its payer column for C-TWO listed the relayer, `7saFJ3wd...`, and not the wallet that sent the 0.5, because it took the transaction's fee payer. A merchant reading that column would have asked the relayer about a payment it never made. The column now names the wallet whose USDC left; the fee payer is kept as `feePayer` in the JSON output.
 
+## A small SOL payment through a relayer
+
+Up to 0.4.2 the refund guess for SOL was the wallet whose SOL dropped the most. On 2026-12-17 a wallet sent 0.0005 SOL for a 0.0004 SOL invoice on devnet, and a relayer paid the fee and 0.00079825 SOL of rent for a new token account of the sender's in the same transaction:
+
+```text
+  7saFJ3wdXiYqcduHq3UU6sLEZTa6HCsaTgENi5jWe6Kk  -0.00080825 SOL  signed
+  HyQ1A4iXetcko2NPPJidQJ9DjhFaWD6Kse4izJDPbYMJ  -0.0005 SOL  signed
+```
+
+The relayer lost more, so 0.4.2 said `refund 0.0001 to 7saFJ3wd...`. Both signed, so `PAYER_NOT_SIGNER` did not fire. For SOL the guess now takes the source of the system transfer to the merchant (top level or inner), and only falls back to the largest drop when there is none. The amount still comes from balances.
+
 ## What is tested, and on what
 
 `test/fixtures/` holds real RPC responses, stored as returned:
@@ -138,6 +149,7 @@ The refund was right. The CSV was not: its payer column for C-TWO listed the rel
 - `mainnet-bern-transfer-fee.json`: a mainnet BERN transfer, slot 480024026. The instruction says 99.38865; the recipient's balance went up by 96.71509. BERN is not a stablecoin. It is in the tests because it is a Token-2022 mint that really charges a transfer fee (269 bps at that epoch).
 - `devnet-reference-run.json`: 68 devnet transactions and the `getSignaturesForAddress` answers for 7 invoices. I sent these payments in SOL from a throwaway wallet on 2026-12-10 and 2026-12-11, each carrying its invoice's reference: exact, short, two parts, no reference, paid twice, paid too much, and one invoice paid in 60 installments.
 - `devnet-usdc-run.json`: five devnet payments in Circle's USDC (`4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU`, from its faucet) for three invoices, sent on 2026-12-11 with the invoice's reference: exact, deposit then the remainder `due` asked for, and one invoice paid by two wallets, the second through a fee payer that is not the sender.
+- `devnet-relay-run.json`: two small SOL payments on 2026-12-17, each sent by one wallet while a second wallet signed as fee payer and paid rent for a new token account of the first, in the same transaction.
 - `devnet-token-run.json`: nine devnet token payments for six invoices, sent on 2026-12-11 as `TransferChecked` with the invoice's reference, plus the two mint accounts as the node returned them. The mints are mine: `2uZD9tnyNWUZDFYn1cZ646ZiKAmZe7yEmScJyfbQsuVu` (plain SPL token, 6 decimals) and `HXUEXtr3qe5VZ5CDu1c6AJ4aZCAdcVudtK8EY6UZWDra` (Token-2022, 1% transfer fee, capped at 5). Exact, deposit then remainder, overpaid, face amount on the fee mint and its two top-ups, grossed-up amount, fee at the cap.
 
 The 60-installment invoice is there because 0.1.0 got it wrong twice. `check` died on the public devnet node, which answers 429 after 10 `getTransaction` calls in 10 seconds and sends `Retry-After: 10`; the old client retried four times and gave up before those 10 seconds were over. Behind that, the lookup only read the newest 50 signatures, so it would have reported `UNDERPAID` by 0.01 SOL for an invoice that was paid in full. Both are fixed and both have a test.
@@ -147,13 +159,12 @@ Still **synthetic**, and marked so in the test file: a duplicate built by presen
 ## Limits
 
 - Devnet only, for payments I sent myself. Circle's devnet USDC has been paid against a reference (five payments); the fee-mint behaviour was tested on a mint I created, since no real stablecoin charges a fee today. The mainnet USDG and BERN fixtures are other people's transactions, matched by signature.
-- The refund address is a guess: the wallet whose balance of the invoice token dropped the most in that transaction. For a token sent straight from a wallet, with or without a relayer paying the fee, that is the payer. It is wrong when:
+- The refund address is a guess. For SOL it is the source of the system transfer to the merchant. For a token it is the wallet whose balance of the invoice token dropped the most in that transaction. For a token sent straight from a wallet, with or without a relayer paying the fee, that is the payer. It is wrong when:
   - the money came out of an exchange withdrawal (that is the exchange's hot wallet), a payment processor, or a multisig vault;
   - the payer swapped into USDC through a DEX in the same transaction. The USDC left the pool's vault, so the pool gets named, not the customer;
-  - a SOL invoice is small and a relayer paid the fee and the rent for a new token account in the same transaction. One token account costs 0.00203928 SOL of rent on mainnet, so a relayed SOL payment under about 0.00205 SOL names the relayer;
   - several wallets funded the same transaction. Only one is named.
 
-  One check helps. On the mainnet swap fixture, a wallet ends up with 4.999998 USDC. Treated as payment for a hypothetical 4 USDC invoice, the refund guess is `EPUHjse...`, a token account on the swap route, and it never signed the transaction. `check` now flags that mismatch (`PAYER_NOT_SIGNER`) and `due` asks you to confirm the destination instead of printing a plain refund line. The same check should flag a program-controlled vault picked by the guess, but I have not tested one. It also fires on payments sent by a delegate or a native SPL multisig, where the wallet may still be the right one. It misses the exchange withdrawal and the small relayed SOL payment: the hot wallet and the relayer both sign. A signature is a clue, not proof of where a refund belongs.
+  One check helps. On the mainnet swap fixture, a wallet ends up with 4.999998 USDC. Treated as payment for a hypothetical 4 USDC invoice, the refund guess is `EPUHjse...`, a token account on the swap route, and it never signed the transaction. `check` now flags that mismatch (`PAYER_NOT_SIGNER`) and `due` asks you to confirm the destination instead of printing a plain refund line. The same check should flag a program-controlled vault picked by the guess, but I have not tested one. It also fires on payments sent by a delegate or a native SPL multisig, where the wallet may still be the right one. It misses the exchange withdrawal: the hot wallet signs. A signature is a clue, not proof of where a refund belongs.
 
   Check with the payer before sending a refund.
 - `due` reads the fee from the mint at the moment you run it. If the fee authority changes it before the payer sends, the amount is off again. For the registry tokens `create` does not read the fee at all (USDG and PYUSD are at 0 today); only `--mint` and `due` do.
