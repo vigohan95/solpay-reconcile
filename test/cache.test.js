@@ -185,9 +185,13 @@ test('cache: a name that is not a signature never becomes a path', (t) => {
   cache.put('devnet', '../../escape', whole('../../escape'));
   cache.put('../up', 'x'.repeat(88), whole('x'.repeat(88)));
   assert.equal(existsSync(join(dir, 'escape.json')), false);
+  assert.equal(existsSync(join(dir, 'up')), false);
   assert.equal(existsSync(join(dir, 'c')), false);
   writeFileSync(join(dir, 'escape.json'), JSON.stringify(whole('../../escape')));
   assert.equal(cache.get('devnet', '../../escape'), null);
+  mkdirSync(join(dir, 'up'));
+  writeFileSync(join(dir, 'up', `${'x'.repeat(88)}.json`), JSON.stringify(whole('x'.repeat(88))));
+  assert.equal(cache.get('../up', 'x'.repeat(88)), null);
 });
 
 test('cache: a write that fails, cleanup included, only costs a fetch next time', async (t) => {
@@ -204,6 +208,9 @@ test('cache: a write that fails, cleanup included, only costs a fetch next time'
   mkdirSync(join(dir, 'c', 'devnet', `${sig}.json.${process.pid}.tmp`), { recursive: true });
   assert.equal(classify(inv, await gather(recorded([]), inv, { cache })).status, 'PAID');
   assert.equal(existsSync(join(dir, 'c', 'devnet', `${sig}.json`)), false);
+  const calls = [];
+  assert.equal(classify(inv, await gather(recorded(calls), inv, { cache })).status, 'PAID');
+  assert.deepEqual(calls, ['getSignaturesForAddress', 'getTransaction']);
 });
 
 test('cache: the directory the README names is git-ignored', () => {
