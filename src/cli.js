@@ -5,6 +5,7 @@ import { createInvoice, payUrl } from './invoice.js';
 import { classify, balanceDeltas, settle, toCsv, signers } from './reconcile.js';
 import { makeRpc, signaturesFor, transaction } from './rpc.js';
 import { gather } from './lookup.js';
+import { txCache } from './cache.js';
 import { RPC, TOKENS, fromBaseUnits, toBaseUnits, mintInfo } from './tokens.js';
 import { feeAt, grossFor } from './fees.js';
 
@@ -16,6 +17,7 @@ Read-only: it never holds a key, never signs, never sends a transaction.
   list
   attach  <invoice-id> <signature>     link a payment that was sent without the reference
   check   [--csv report.csv] [--json]  look every invoice up on chain and classify it
+          --cache <dir> keeps finalized transactions on disk, so the next run only fetches new ones
   due                                  for every invoice that is short or over: the link for the rest, or who to refund
   inspect <signature> [--cluster devnet]   show who gained/lost what in one transaction, and who signed it
   demo                                 end-to-end run against public devnet data
@@ -30,6 +32,7 @@ const { values: opt, positionals } = parseArgs({
     token: { type: 'string' }, mint: { type: 'string' }, cluster: { type: 'string', default: 'devnet' },
     label: { type: 'string' }, memo: { type: 'string' }, file: { type: 'string', default: 'invoices.json' },
     rpc: { type: 'string' }, csv: { type: 'string' }, json: { type: 'boolean', default: false },
+    cache: { type: 'string' },
     help: { type: 'boolean', short: 'h', default: false },
   },
 });
@@ -52,8 +55,10 @@ function table(results) {
 }
 
 async function checkAll(invoices) {
+  const cache = opt.cache ? txCache(opt.cache) : undefined;
   const results = [];
-  for (const inv of invoices) results.push(classify(inv, await gather(rpcFor(inv.cluster), inv)));
+  for (const inv of invoices) results.push(classify(inv, await gather(rpcFor(inv.cluster), inv, { cache })));
+  if (cache) console.error(`cache: ${cache.hits} read from ${opt.cache}, ${cache.misses} fetched`);
   return results;
 }
 

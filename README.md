@@ -77,6 +77,9 @@ node src/cli.js create --id INV-001 --to <YOUR_WALLET> --amount 25 --token USDC 
 # 3. Reconcile every invoice in invoices.json.
 node src/cli.js check --csv report.csv
 
+# Many payments per invoice? Keep finalized transactions on disk; the next run only fetches what is new.
+node src/cli.js check --cache .solpay-cache
+
 # A payment arrived without the reference? Link it by signature, then check again.
 node src/cli.js attach INV-001 <SIGNATURE>
 
@@ -169,7 +172,8 @@ Still **synthetic**, and marked so in the test file: a duplicate built by presen
   Check with the payer before sending a refund.
 - `due` reads the fee from the mint at the moment you run it. If the fee authority changes it before the payer sends, the amount is off again. For the registry tokens `create` does not read the fee at all (USDG and PYUSD are at 0 today); only `--mint` and `due` do.
 - A refund on a fee mint is charged the fee too. `due` reports the excess that arrived, not what to send so the payer gets it back whole.
-- An invoice with many payments is slow on a public node: 63 transactions took 91 seconds on devnet because of the 10-calls-per-10-seconds limit. Nothing is cached between runs.
+- An invoice with many payments is slow on a public node: 63 transactions took 91 seconds on devnet because of the 10-calls-per-10-seconds limit. `--cache <dir>` only helps from the second run on: on 2026-12-24 the same 63 took 101 seconds the first time and 2.4 the second, with the same CSV.
+- The cache keeps a transaction only when the signature list calls it `finalized`, and never keeps an empty answer. It does not check the node: if the RPC returned a wrong transaction the first time, the wrong one stays until you delete the directory. A transaction attached by signature is not in any signature list, so it is fetched on every run. The signature list itself is always fetched, which is how a later payment on a cached invoice still shows up. Files are the node's `jsonParsed` answer, about 1.4 kB for a plain SOL transfer and about 31 kB for the swap fixture; nothing is ever deleted. They name your payers, so `.solpay-cache/` is in `.gitignore`.
 - Any drop in the invoice mint's total across the transaction is reported as a withheld fee. A burn in the same transaction would be counted as one.
 - Public RPC nodes prune old transactions. Use an archival RPC for old invoices.
 - Invoices live in a local JSON file. No server, no accounts, no hosted page yet.
@@ -183,6 +187,7 @@ src/invoice.js     invoice model, reference generation, Solana Pay URL
 src/reconcile.js   balance deltas, classification, remainder and refund, CSV
 src/fees.js        Token-2022 transfer fee arithmetic
 src/lookup.js      reference lookup with paging, plus attached signatures
+src/cache.js       finalized transactions on disk, one file per signature
 src/rpc.js         read-only JSON-RPC client, waits out 429s
 src/tokens.js      mint registry, mint info from chain, exact amount conversion
 src/base58.js      base58 without dependencies
