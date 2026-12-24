@@ -17,12 +17,12 @@ Read-only: it never holds a key, never signs, never sends a transaction.
   list
   attach  <invoice-id> <signature>     link a payment that was sent without the reference
   check   [--csv report.csv] [--json]  look every invoice up on chain and classify it
-          --cache <dir> keeps finalized transactions on disk, so the next run only fetches new ones
   due                                  for every invoice that is short or over: the link for the rest, or who to refund
   inspect <signature> [--cluster devnet]   show who gained/lost what in one transaction, and who signed it
   demo                                 end-to-end run against public devnet data
 
 Options: --file invoices.json   --rpc <url>   --cluster devnet|mainnet-beta
+         --cache <dir>   check and due keep finalized transactions on disk and fetch only uncached ones
 Statuses: PAID  UNDERPAID  OVERPAID  WRONG_TOKEN  UNPAID`;
 
 const { values: opt, positionals } = parseArgs({
@@ -54,11 +54,11 @@ function table(results) {
   return rows.map((r) => r.map((c, i) => c.padEnd(w[i])).join('  ').trimEnd()).join('\n');
 }
 
-async function checkAll(invoices) {
-  const cache = opt.cache ? txCache(opt.cache) : undefined;
+async function checkAll(invoices, dir = opt.cache) {
+  const cache = dir ? txCache(dir) : undefined;
   const results = [];
   for (const inv of invoices) results.push(classify(inv, await gather(rpcFor(inv.cluster), inv, { cache })));
-  if (cache) console.error(`cache: ${cache.hits} read from ${opt.cache}, ${cache.misses} fetched`);
+  if (cache) console.error(`cache: ${cache.hits} read from ${dir}, ${cache.misses} fetched`);
   return results;
 }
 
@@ -149,7 +149,7 @@ async function demo() {
   for (const inv of [exact, more, sol]) inv.attached.push(hit.signature);
 
   console.log('3) Four invoices: three attached to that transaction by signature, one with a fresh reference.\n');
-  const results = await checkAll([exact, more, sol, fresh]);
+  const results = await checkAll([exact, more, sol, fresh], null);
   console.log(table(results));
   console.log(`\n4) Pay link for ${fresh.id} (pay it from your own devnet wallet, then run "check"):\n   ${payUrl(fresh)}`);
   console.log("\nNote: the attached transaction is a third party's public devnet transfer, used only to");

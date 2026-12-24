@@ -53,6 +53,16 @@ test('cache: a transaction the node calls confirmed is not written, and is writt
   await gather(recorded(calls), inv, { cache });
   assert.equal(calls.filter((m) => m === 'getTransaction').length, 2);
   assert.equal(existsSync(join(dir, 'devnet', `${sig}.json`)), true);
+  await gather(recorded(calls), inv, { cache });
+  assert.equal(calls.filter((m) => m === 'getTransaction').length, 2);
+});
+
+test('cache: a signature list without confirmationStatus writes nothing', async (t) => {
+  const dir = tmp(t);
+  const inv = invoice('INV-EXACT');
+  const bare = (list) => list.map(({ confirmationStatus, ...s }) => s);
+  await gather(recorded([], bare), inv, { cache: txCache(dir) });
+  assert.equal(existsSync(join(dir, 'devnet')), false);
 });
 
 test('cache: a pruned transaction is asked for again on the next run', async (t) => {
@@ -76,12 +86,10 @@ test('cache: files are per cluster and hold the jsonParsed response as returned'
   const live = classify(inv, await gather(recorded([]), inv, { cache }));
   assert.deepEqual(JSON.parse(readFileSync(join(dir, 'devnet', `${sig}.json`), 'utf8')), run.transactions[sig]);
 
-  // The SOL payer is read from a parsed instruction, so it must survive the round trip.
   const calls = [];
   const cached = classify(inv, await gather(recorded(calls), inv, { cache }));
   assert.deepEqual(calls, ['getSignaturesForAddress']);
-  assert.equal(cached.payments[0].from, live.payments[0].from);
-  assert.equal(cached.payments[0].fromSigned, true);
+  assert.deepEqual(cached, live);
 
   // Same signature asked for on another cluster: the devnet file does not answer.
   const other = [];
@@ -92,6 +100,47 @@ test('cache: files are per cluster and hold the jsonParsed response as returned'
   const wrong = run.signatures[invoice('INV-SHORT').reference][0].signature;
   writeFileSync(join(dir, 'devnet', `${sig}.json`), JSON.stringify(run.transactions[wrong]));
   assert.equal(cache.get('devnet', sig), null);
+});
+
+// 2026-12-17 devnet: the relayer lost more SOL than the payer, so only the parsed transfer names the payer.
+const relay = JSON.parse(root('test/fixtures/devnet-relay-run.json'));
+const relayRpc = (calls) => async (method, [arg]) => {
+  calls.push(method);
+  return method === 'getTransaction' ? relay.transactions[arg] ?? null : structuredClone(relay.signatures[arg] ?? []);
+};
+
+test('cache: the relayed payment still names the sender when read back from disk', async (t) => {
+  const cache = txCache(tmp(t));
+  const inv = structuredClone(relay.invoices.find((i) => i.id === 'R-TINY'));
+  const live = classify(inv, await gather(relayRpc([]), inv, { cache }));
+  const calls = [];
+  const cached = classify(inv, await gather(relayRpc(calls), inv, { cache }));
+  assert.deepEqual(calls, ['getSignaturesForAddress']);
+  assert.notEqual(live.payments[0].from, live.payments[0].feePayer);
+  assert.equal(cached.payments[0].from, live.payments[0].from);
+});
+
+test('cache: a file that is not a whole jsonParsed transaction is fetched again, not trusted', async (t) => {
+  const dir = tmp(t);
+  const cache = txCache(dir);
+  const inv = invoice('INV-EXACT');
+  const sig = run.signatures[inv.reference][0].signature;
+  const path = join(dir, 'devnet', `${sig}.json`);
+  const good = run.transactions[sig];
+  await gather(recorded([]), inv, { cache });
+
+  // The same transaction as `encoding: "json"` returns it: account keys are plain strings, nothing parsed.
+  const raw = structuredClone(good);
+  raw.transaction.message.accountKeys = raw.transaction.message.accountKeys.map((k) => k.pubkey);
+  for (const bad of ['{"transaction":', JSON.stringify(raw), JSON.stringify({ transaction: good.transaction })]) {
+    writeFileSync(path, bad);
+    const calls = [];
+    assert.equal(classify(inv, await gather(recorded(calls), inv, { cache })).status, 'PAID');
+    assert.deepEqual(calls, ['getSignaturesForAddress', 'getTransaction']);
+    assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), good);
+  }
+  cache.put('devnet', sig, raw);
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), good);
 });
 
 test('cache: a payment that arrives after the first run is still found', async (t) => {
@@ -129,8 +178,8 @@ test('cache: a name that is not a signature never becomes a path', (t) => {
 });
 
 test('cache: the directory the README names is git-ignored', () => {
-  assert.match(root('README.md'), /check --cache \.solpay-cache/);
-  assert.ok(root('.gitignore').split(/\r?\n/).includes('.solpay-cache/'));
+  const [, dir] = root('README.md').match(/check --cache (\S+)/);
+  assert.ok(root('.gitignore').split(/\r?\n/).includes(`${dir}/`));
 });
 
 // A local JSON-RPC node that answers from the recorded run and counts what it was asked.
@@ -177,4 +226,8 @@ test('cli check --cache: 75 calls the first time, 8 the second, same report', as
   assert.match(second.stderr, /cache: 67 read from txs, 1 fetched/);
   assert.equal(second.stdout, first.stdout);
   assert.equal(readFileSync(join(dir, 'report.csv'), 'utf8'), csv);
+
+  // The cache line goes to stderr, so --json stays parseable. `due` reads the same files.
+  assert.equal(JSON.parse((await cli(['check', '--json', '--cache', 'txs', '--rpc', rpc.url], dir)).stdout).length, 7);
+  assert.match((await cli(['due', '--cache', 'txs', '--rpc', rpc.url], dir)).stderr, /cache: 67 read from txs, 1 fetched/);
 });
