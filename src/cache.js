@@ -8,11 +8,17 @@ const CLUSTER = /^[a-z0-9-]+$/;
 // The SOL payer is read from parsed instructions. With `encoding: "json"` the account keys are plain
 // strings and that lookup quietly falls back to a guess, so only the jsonParsed shape is kept or read.
 // File names fold case on Windows and macOS and base58 does not, so the name alone proves nothing either.
-const usable = (tx, sig) =>
-  tx?.transaction?.signatures?.[0] === sig &&
-  Array.isArray(tx.meta?.preBalances) &&
-  Array.isArray(tx.meta?.postBalances) &&
-  typeof tx.transaction.message?.accountKeys?.[0]?.pubkey === 'string';
+// Balances are read by account index and instructions are walked for the payer, so both must be whole.
+const usable = (tx, sig) => {
+  const keys = tx?.transaction?.message?.accountKeys;
+  if (!Array.isArray(keys) || keys.length === 0) return false;
+  const whole = (list) => Array.isArray(list) && list.length === keys.length;
+  return tx.transaction.signatures?.[0] === sig &&
+    keys.every((k) => typeof k?.pubkey === 'string') &&
+    Array.isArray(tx.transaction.message.instructions) &&
+    whole(tx.meta?.preBalances) &&
+    whole(tx.meta?.postBalances);
+};
 
 /** Finalized transactions on disk, one file per signature under <dir>/<cluster>/. */
 export function txCache(dir) {
@@ -43,7 +49,11 @@ export function txCache(dir) {
         writeFileSync(tmp, JSON.stringify(tx));
         renameSync(tmp, path);
       } catch {
-        rmSync(tmp, { force: true });
+        try {
+          rmSync(tmp, { force: true });
+        } catch {
+          // a leftover temp file is harmless; a crash here would cost the whole check
+        }
       }
     },
   };

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { execFile } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -132,7 +132,13 @@ test('cache: a file that is not a whole jsonParsed transaction is fetched again,
   // The same transaction as `encoding: "json"` returns it: account keys are plain strings, nothing parsed.
   const raw = structuredClone(good);
   raw.transaction.message.accountKeys = raw.transaction.message.accountKeys.map((k) => k.pubkey);
-  for (const bad of ['{"transaction":', JSON.stringify(raw), JSON.stringify({ transaction: good.transaction })]) {
+  // Shapes that would get past a key check and then crash the balance or payer code.
+  const noInstructions = structuredClone(good);
+  delete noInstructions.transaction.message.instructions;
+  const shortBalances = structuredClone(good);
+  shortBalances.meta.preBalances = [];
+  const bads = [raw, { transaction: good.transaction }, noInstructions, shortBalances];
+  for (const bad of ['{"transaction":', ...bads.map((b) => JSON.stringify(b))]) {
     writeFileSync(path, bad);
     const calls = [];
     assert.equal(classify(inv, await gather(recorded(calls), inv, { cache })).status, 'PAID');
@@ -170,11 +176,34 @@ test('cache: an attached signature has no status in any list, so it is fetched e
 test('cache: a name that is not a signature never becomes a path', (t) => {
   const dir = tmp(t);
   const cache = txCache(join(dir, 'c'));
-  cache.put('devnet', '../../escape', { transaction: { signatures: ['../../escape'] } });
-  cache.put('../up', 'x'.repeat(88), { transaction: { signatures: ['x'.repeat(88)] } });
+  // Whole transactions, so only the name check can stop them.
+  const whole = (sig) => {
+    const tx = structuredClone(run.transactions[run.signatures[invoice('INV-EXACT').reference][0].signature]);
+    tx.transaction.signatures[0] = sig;
+    return tx;
+  };
+  cache.put('devnet', '../../escape', whole('../../escape'));
+  cache.put('../up', 'x'.repeat(88), whole('x'.repeat(88)));
   assert.equal(existsSync(join(dir, 'escape.json')), false);
   assert.equal(existsSync(join(dir, 'c')), false);
+  writeFileSync(join(dir, 'escape.json'), JSON.stringify(whole('../../escape')));
   assert.equal(cache.get('devnet', '../../escape'), null);
+});
+
+test('cache: a write that fails, cleanup included, only costs a fetch next time', async (t) => {
+  const dir = tmp(t);
+  const inv = invoice('INV-EXACT');
+  const sig = run.signatures[inv.reference][0].signature;
+
+  const file = join(dir, 'not-a-dir');
+  writeFileSync(file, '');
+  assert.equal(classify(inv, await gather(recorded([]), inv, { cache: txCache(file) })).status, 'PAID');
+
+  // A directory where the temp file goes: the write fails and so does removing it.
+  const cache = txCache(join(dir, 'c'));
+  mkdirSync(join(dir, 'c', 'devnet', `${sig}.json.${process.pid}.tmp`), { recursive: true });
+  assert.equal(classify(inv, await gather(recorded([]), inv, { cache })).status, 'PAID');
+  assert.equal(existsSync(join(dir, 'c', 'devnet', `${sig}.json`)), false);
 });
 
 test('cache: the directory the README names is git-ignored', () => {

@@ -39,7 +39,7 @@ Amounts never come from transfer instructions. The amount written in an instruct
 Requires Node.js 20 or newer. There are no dependencies and nothing to install.
 
 ```bash
-npm test            # 67 tests, offline, against recorded real transactions
+npm test            # 68 tests, offline, against recorded real transactions
 npm run demo        # end-to-end against public devnet data, read-only
 ```
 
@@ -173,7 +173,7 @@ Still **synthetic**, and marked so in the test file: a duplicate built by presen
 - `due` reads the fee from the mint at the moment you run it. If the fee authority changes it before the payer sends, the amount is off again. For the registry tokens `create` does not read the fee at all (USDG and PYUSD are at 0 today); only `--mint` and `due` do.
 - A refund on a fee mint is charged the fee too. `due` reports the excess that arrived, not what to send so the payer gets it back whole.
 - An invoice with many payments is slow on a public node: 63 transactions took 91 seconds on devnet because of the 10-calls-per-10-seconds limit. `--cache <dir>` only helps from the second run on: in one devnet run on 2026-12-24 over the same 3 invoices (63 transactions), the first pass took 101 seconds and the second 2.4, with the same CSV.
-- The cache keeps a transaction only when the signature list calls it `finalized`, and never keeps an empty answer. It does not check the node: if the RPC returned a wrong transaction the first time, the wrong one stays until you delete the directory. A transaction that is only attached by signature has no status from a signature list, so it is never written and is fetched on every run. The signature list itself is always fetched, which is how a later payment on a cached invoice still shows up. Files sit under the invoice's cluster name, not under what `--rpc` really points at: keep one directory per endpoint if you point `--rpc` at a local validator or a fork. Files are the node's `jsonParsed` answer, and anything of another shape is fetched again. They take about 1.4 kB for a plain SOL transfer and about 31 kB for the swap fixture; nothing is ever deleted. They name your payers, so `.solpay-cache/` is in `.gitignore`.
+- The cache keeps a transaction only when the signature list calls it `finalized`, and never keeps an empty answer. It does not check the node: if the RPC returned a wrong transaction the first time, the wrong one stays until you delete the directory. A transaction that is only attached by signature has no status from a signature list, so it is never written, and it is fetched on every run unless another invoice's list already put it in the cache. The signature list itself is always fetched, which is how a later payment on a cached invoice still shows up. Files sit under the invoice's cluster name, not under what `--rpc` really points at: keep one directory per endpoint if you point `--rpc` at a local validator or a fork. Files are the node's `jsonParsed` answer; a file with plain-string account keys, no instructions or balance lists that do not match the accounts is fetched again. They take about 1.4 kB for a plain SOL transfer and about 31 kB for the swap fixture; nothing is ever deleted. They name your payers, so `.solpay-cache/` is in `.gitignore`.
 - Any drop in the invoice mint's total across the transaction is reported as a withheld fee. A burn in the same transaction would be counted as one.
 - Public RPC nodes prune old transactions. Use an archival RPC for old invoices.
 - Invoices live in a local JSON file. No server, no accounts, no hosted page yet.
