@@ -32,7 +32,7 @@ Output is a table, JSON, or a CSV ledger (one row per invoice: due, received, di
 2. For each transaction, `getTransaction` (`jsonParsed`) gives pre and post balances. The tool sums the **recipient's net balance change** per asset from `preTokenBalances` / `postTokenBalances` (and `preBalances` / `postBalances` for SOL).
 3. It compares that net change with the amount due, in base units, with `BigInt`. No floats.
 
-It deliberately does not decode transfer instructions. The amount written in an instruction is what the payer *sent*; the balance change is what the merchant *got*. Those differ when a Token-2022 mint charges a transfer fee. USDG and PYUSD are Token-2022 mints with a `transferFeeConfig` extension (read from mainnet on 2026-11-26; the fee is currently 0 basis points, and the mint's fee authority can change it). For a mint where the fee is not zero, see the BERN fixture below. Balance deltas also work unchanged for payments routed through a program and for both token programs.
+Amounts never come from transfer instructions. The amount written in an instruction is what the payer *sent*; the balance change is what the merchant *got*. Those differ when a Token-2022 mint charges a transfer fee. USDG and PYUSD are Token-2022 mints with a `transferFeeConfig` extension (read from mainnet on 2026-11-26; the fee is currently 0 basis points, and the mint's fee authority can change it). For a mint where the fee is not zero, see the BERN fixture below. Balance deltas also work unchanged for payments routed through a program and for both token programs. The one place an instruction is read is the refund guess for SOL: since 0.4.3 `due` takes the source of the parsed system transfer to the merchant (see Limits).
 
 ## Quick start
 
