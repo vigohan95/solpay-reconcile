@@ -8,6 +8,8 @@ Creating a Solana Pay link and flipping an invoice from `PENDING` to `PAID` is a
 
 Status: early MVP (CLI). Works against devnet and mainnet-beta public RPC. Not audited. No hosted version yet.
 
+Notes on what broke on devnet and mainnet while I built it: [LEARNINGS.md](LEARNINGS.md).
+
 ## What it does
 
 | Situation | Result |
@@ -192,6 +194,7 @@ src/rpc.js         read-only JSON-RPC client, waits out 429s
 src/tokens.js      mint registry, mint info from chain, exact amount conversion
 src/base58.js      base58 without dependencies
 test/              node:test suite and recorded fixtures
+LEARNINGS.md       what broke in each Race Update, and what I changed
 ```
 
 ## License
