@@ -63,7 +63,7 @@ The signature lists are fetched again on every run, so a late or duplicate payme
 
 The first run is as slow as before, and the cache never re-checks what the node said the first time.
 
-The video isn't posted yet. `test/cache.test.js`
+The video isn't posted yet. `test/cache.test.js`, and [`examples/replay-dup.mjs`](https://github.com/vigohan95/solpay-reconcile/blob/338c0aa/examples/replay-dup.mjs) replays the paid-twice invoice offline against a refreshed and a frozen signature list.
 
 ## Still wrong
 
