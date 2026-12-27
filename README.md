@@ -43,6 +43,7 @@ Requires Node.js 20 or newer. There are no dependencies and nothing to install.
 ```bash
 npm test            # 68 tests, offline, against recorded real transactions
 npm run demo        # end-to-end against public devnet data, read-only
+node examples/replay-dup.mjs   # one invoice paid twice, replayed offline with a refreshed and a frozen signature list
 ```
 
 `npm run demo` finds a recent public USDC transfer on devnet, shows who gained and lost what, then classifies four invoices against it. A run on 2026-11-26:
@@ -193,6 +194,7 @@ src/cache.js       finalized transactions on disk, one file per signature
 src/rpc.js         read-only JSON-RPC client, waits out 429s
 src/tokens.js      mint registry, mint info from chain, exact amount conversion
 src/base58.js      base58 without dependencies
+examples/          offline replays of recorded runs
 test/              node:test suite and recorded fixtures
 LEARNINGS.md       what broke in each Race Update, and what I changed
 ```
