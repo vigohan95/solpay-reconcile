@@ -4,8 +4,8 @@ Notes from building solpay-reconcile during Build Station: Winter Challenge. Eve
 
 | | Dec 10 | Now |
 |---|---|---|
-| Version | 0.1.0 | 0.5.1 |
-| Tests | 14 | 81 |
+| Version | 0.1.0 | 0.5.2 |
+| Tests | 14 | 84 |
 | My own devnet payments replayed in the tests | 0 | 84 (18 invoices, 60 of them on one) |
 | 3 invoices, 63 payments, one paid in 60 pieces | `check` dies on 429 | PAID. 107 s with an empty cache, 3.6 s after |
 
@@ -65,6 +65,18 @@ The first run is as slow as before, and the cache never re-checks what the node 
 
 The video isn't posted yet. `test/cache.test.js`, and [`examples/replay-dup.mjs`](https://github.com/vigohan95/solpay-reconcile/blob/338c0aa/examples/replay-dup.mjs) replays the paid-twice invoice offline against a refreshed and a frozen signature list.
 
+## 7. The CSV passed, the refund command didn't (v0.5.1, v0.5.2)
+
+My bench only checked the CSV, and on 0.5.0 it was clean. So I ran `due`, the command a merchant reads before refunding, on the same 228 mainnet transactions with made-up invoices set 0.000001 USDC short. No refund was sent.
+
+0.4.0 had warned in the CSV on all 28 payments whose source owner never signed, and still printed a refund address first. 0.4.1 already fixed that. The one still open in 0.5.0: 17 payments came out of several accounts and both the CSV and `due` named one of them. 0.5.1 lists them all.
+
+Then a reviewer built a transaction where a second USDC transfer went to someone else, and 0.5.1 listed that sender as a payer too. The mainnet sample couldn't catch it, because I'd filtered those transactions out. 0.5.2 only counts accounts that transferred into the merchant.
+
+What I took from it: test the line a merchant acts on, not the field that feeds it. And a sample you filtered can't find bugs in what you filtered out.
+
+`bench/run.mjs`, `node bench/show-due.mjs 0.4.0 M-002`, `test/reconcile.test.js`
+
 ## Still wrong
 
-When several accounts fund one token payment, 0.5.1 names all of them and holds the refund. I don't know whose share the excess was. Exchange withdrawals are still open too.
+When several accounts fund one token payment, 0.5.2 names all of them and holds the refund. I don't know whose share the excess was. Exchange withdrawals are still open too.
