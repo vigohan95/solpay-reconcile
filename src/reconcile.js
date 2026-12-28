@@ -109,10 +109,12 @@ function tokenSources(tx, mint, recipient, received) {
     const src = info && acct.get(info.source);
     const dst = info && acct.get(info.destination);
     const amount = BigInt(info?.tokenAmount?.amount ?? info?.amount ?? 0);
-    if (src && dst && amount > 0n && (info.mint ?? dst.mint) === mint && src.owner !== dst.owner) moves.push({ from: src.owner, to: dst.owner, amount });
+    // An account opened and closed inside the transaction is in neither balance list; its owner stays unknown.
+    if (dst && amount > 0n && (info.mint ?? dst.mint) === mint && src?.owner !== dst.owner) moves.push({ from: src?.owner ?? null, to: dst.owner, amount });
   }
   const sent = new Map();
-  for (const m of moves) if (m.to === recipient) sent.set(m.from, (sent.get(m.from) ?? 0n) + m.amount);
+  for (const m of moves) if (m.to === recipient && m.from) sent.set(m.from, (sent.get(m.from) ?? 0n) + m.amount);
+  const unknownIn = moves.some((m) => m.to === recipient && !m.from);
   const deltas = balanceDeltas(tx);
   const drop = (owner) => -(deltas.get(owner)?.get(mint)?.delta ?? 0n);
   const fell = [...sent].filter(([owner]) => drop(owner) > 0n);
@@ -121,7 +123,7 @@ function tokenSources(tx, mint, recipient, received) {
   const fed = moves.some((m) => sent.has(m.to));
   return {
     sources: fell.sort((a, b) => (b[1] > a[1] ? 1 : b[1] < a[1] ? -1 : 0)).map(([owner]) => owner),
-    certain: sent.size > 0 && fell.length === sent.size && !fed && explained >= received,
+    certain: sent.size > 0 && !unknownIn && fell.length === sent.size && !fed && explained >= received,
   };
 }
 

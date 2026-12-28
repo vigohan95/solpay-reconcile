@@ -115,9 +115,9 @@ test('cli due on a routed payment says the source is a guess, with no refund lin
   assert.match(due, /source could not be confirmed/);
 });
 
-async function synthDue(t, signed, moves, amount) {
+async function synthDue(t, signed, moves, amount, mutate = (tx) => tx) {
   const { synthTx } = await import('./synth.js');
-  const rpc = await node({ signatures: {}, transactions: { s1: synthTx(signed, moves) } });
+  const rpc = await node({ signatures: {}, transactions: { s1: mutate(synthTx(signed, moves)) } });
   const dir = mkdtempSync(join(tmpdir(), 'solpay-'));
   t.after(() => { rpc.close(); rmSync(dir, { recursive: true, force: true }); });
   writeFileSync(join(dir, 'invoices.json'), JSON.stringify([{ id: 'X-1', cluster: 'mainnet-beta', recipient: 'merchant', token: 'USDC',
@@ -133,6 +133,17 @@ test('cli due (synthetic): B passes on 10 from A plus 1 of its own, no refund of
 
 test('cli due (synthetic): a router that also sends elsewhere still gets no refund line', async (t) => {
   const due = await synthDue(t, ['walletA', 'router'], [['walletA', 'router', 10_000_000], ['router', 'merchant', 10_000_000], ['router', 'other', 12_000_000]], '9');
+  assert.doesNotMatch(due, /refund \S+ to /);
+  assert.match(due, /confirm the destination first/);
+});
+
+test('cli due (synthetic): money through a token account opened and closed in the same transaction gets no refund line', async (t) => {
+  // The temporary account is in neither balance list, the way a create-transfer-close account isn't.
+  const closeTemp = (tx) => {
+    for (const k of ['preTokenBalances', 'postTokenBalances']) tx.meta[k] = tx.meta[k].filter((b) => b.owner !== 'temp');
+    return tx;
+  };
+  const due = await synthDue(t, ['walletA', 'router'], [['walletA', 'temp', 10_000_000], ['temp', 'router', 10_000_000], ['router', 'merchant', 10_000_000], ['router', 'other', 12_000_000]], '9', closeTemp);
   assert.doesNotMatch(due, /refund \S+ to /);
   assert.match(due, /confirm the destination first/);
 });
