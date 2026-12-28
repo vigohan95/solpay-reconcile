@@ -95,8 +95,8 @@ async function due() {
         } else {
           console.log(`  refund ${f.amount}, confirm the destination first  (paid in ${f.signature})`);
           if (f.sources) console.log(`    ${f.sources.length} accounts sent this payment, candidates: ${f.sources.join(' ')}. Ask the payer where to send the refund.`);
-          else if (f.uncertain && f.fromSigned) console.log(`    the payment passed through an account that sent it on, so ${f.to} is only a guess. Ask the payer where to send the refund.`);
-          else console.log(`    candidate ${f.to} did not sign this transaction${f.uncertain ? ', and the payment passed through an account that sent it on' : ''}. Ask the payer where to send the refund.`);
+          else if (f.uncertain && f.fromSigned) console.log(`    the source could not be confirmed from this transaction, so ${f.to} is only a guess. Ask the payer where to send the refund.`);
+          else console.log(`    candidate ${f.to} did not sign this transaction${f.uncertain ? ', and the source could not be confirmed' : ''}. Ask the payer where to send the refund.`);
         }
       }
     }

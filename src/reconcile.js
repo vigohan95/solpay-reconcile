@@ -95,28 +95,33 @@ function solSender(tx, recipient) {
 
 // Owners of the token accounts that parsed transfers into the recipient came from, largest first.
 // Another transfer in the same transaction, to someone else, is not a source of this payment.
-// `certain` is false when the inflow can't all be pinned on owners whose balance fell: a router that
-// passed the tokens on, no parsed transfer at all, or more arriving than the transfers explain.
+// `certain` is false when the inflow can't all be pinned on owners whose balance fell by at least what
+// they sent: a router that passed tokens on, a source that was itself paid in the same transaction,
+// no parsed transfer at all, or more arriving than those drops explain.
 function tokenSources(tx, mint, recipient, received) {
   const keys = accountKeys(tx);
   const acct = new Map();
   for (const b of [...(tx.meta?.preTokenBalances ?? []), ...(tx.meta?.postTokenBalances ?? [])]) acct.set(keys[b.accountIndex], b);
   const all = [...tx.transaction.message.instructions, ...(tx.meta?.innerInstructions ?? []).flatMap((i) => i.instructions)];
-  const sent = new Map();
+  const moves = [];
   for (const ix of all) {
     const info = /^spl-token/.test(ix.program ?? '') && ix.parsed?.type?.startsWith('transfer') ? ix.parsed.info : null;
     const src = info && acct.get(info.source);
     const dst = info && acct.get(info.destination);
     const amount = BigInt(info?.tokenAmount?.amount ?? info?.amount ?? 0);
-    if (!src || amount === 0n || dst?.owner !== recipient || (info.mint ?? dst.mint) !== mint || src.owner === recipient) continue;
-    sent.set(src.owner, (sent.get(src.owner) ?? 0n) + amount);
+    if (src && dst && amount > 0n && (info.mint ?? dst.mint) === mint && src.owner !== dst.owner) moves.push({ from: src.owner, to: dst.owner, amount });
   }
+  const sent = new Map();
+  for (const m of moves) if (m.to === recipient) sent.set(m.from, (sent.get(m.from) ?? 0n) + m.amount);
   const deltas = balanceDeltas(tx);
-  const fell = [...sent].filter(([owner]) => (deltas.get(owner)?.get(mint)?.delta ?? 0n) < 0n);
-  const explained = fell.reduce((n, [, a]) => n + a, 0n);
+  const drop = (owner) => -(deltas.get(owner)?.get(mint)?.delta ?? 0n);
+  const fell = [...sent].filter(([owner]) => drop(owner) > 0n);
+  // A source only explains what it really lost, and one that was paid in the same transaction may be passing money on.
+  const explained = fell.reduce((n, [owner, a]) => n + (a < drop(owner) ? a : drop(owner)), 0n);
+  const fed = moves.some((m) => sent.has(m.to));
   return {
     sources: fell.sort((a, b) => (b[1] > a[1] ? 1 : b[1] < a[1] ? -1 : 0)).map(([owner]) => owner),
-    certain: sent.size > 0 && fell.length === sent.size && explained >= received,
+    certain: sent.size > 0 && fell.length === sent.size && !fed && explained >= received,
   };
 }
 

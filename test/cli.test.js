@@ -112,5 +112,27 @@ test('cli due on a routed payment says the source is a guess, with no refund lin
   const due = await cli(['due', '--rpc', rpc.url], dir);
   assert.doesNotMatch(due, /refund 1 to /);
   assert.match(due, /refund 1, confirm the destination first/);
-  assert.match(due, /passed through an account/);
+  assert.match(due, /source could not be confirmed/);
+});
+
+async function synthDue(t, signed, moves, amount) {
+  const { synthTx } = await import('./synth.js');
+  const rpc = await node({ signatures: {}, transactions: { s1: synthTx(signed, moves) } });
+  const dir = mkdtempSync(join(tmpdir(), 'solpay-'));
+  t.after(() => { rpc.close(); rmSync(dir, { recursive: true, force: true }); });
+  writeFileSync(join(dir, 'invoices.json'), JSON.stringify([{ id: 'X-1', cluster: 'mainnet-beta', recipient: 'merchant', token: 'USDC',
+    mint: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', decimals: 6, amount, reference: 'CdWmvMm9nkW4p8DPsEc1XLVdvNg5w86ixK6RvVymDEEi', attached: ['s1'] }]));
+  return cli(['due', '--rpc', rpc.url], dir);
+}
+
+test('cli due (synthetic): B passes on 10 from A plus 1 of its own, no refund of 2 to B', async (t) => {
+  const due = await synthDue(t, ['walletA', 'walletB'], [['walletA', 'walletB', 10_000_000], ['walletB', 'merchant', 11_000_000]], '9');
+  assert.doesNotMatch(due, /refund \S+ to /);
+  assert.match(due, /confirm the destination first/);
+});
+
+test('cli due (synthetic): a router that also sends elsewhere still gets no refund line', async (t) => {
+  const due = await synthDue(t, ['walletA', 'router'], [['walletA', 'router', 10_000_000], ['router', 'merchant', 10_000_000], ['router', 'other', 12_000_000]], '9');
+  assert.doesNotMatch(due, /refund \S+ to /);
+  assert.match(due, /confirm the destination first/);
 });
