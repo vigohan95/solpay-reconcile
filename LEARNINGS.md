@@ -5,7 +5,7 @@ Notes from building solpay-reconcile during Build Station: Winter Challenge. Eve
 | | Dec 10 | Now |
 |---|---|---|
 | Version | 0.1.0 | 0.5.0 |
-| Tests | 14 | 68 |
+| Tests | 14 | 74 |
 | My own devnet payments replayed in the tests | 0 | 84 (18 invoices, 60 of them on one) |
 | 3 invoices, 63 payments, one paid in 60 pieces | `check` dies on 429 | PAID. 107 s with an empty cache, 3.6 s after |
 

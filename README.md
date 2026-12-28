@@ -41,7 +41,8 @@ Amounts never come from transfer instructions. The amount written in an instruct
 Requires Node.js 20 or newer. There are no dependencies and nothing to install.
 
 ```bash
-npm test            # 68 tests, offline, against recorded real transactions
+npm test            # 74 tests, offline, against recorded real transactions
+npm run bench       # every release from git history against the same recordings, wrong answers counted
 npm run demo        # end-to-end against public devnet data, read-only
 node examples/replay-dup.mjs   # one invoice paid twice, replayed offline with a refreshed and a frozen signature list
 ```
@@ -145,6 +146,27 @@ Up to 0.4.2 the refund guess for SOL was the wallet whose SOL dropped the most. 
 
 The relayer lost more, so 0.4.2 said `refund 0.0001 to 7saFJ3wd...`. Both signed, so `PAYER_NOT_SIGNER` did not fire. For SOL the guess now takes the source of the system transfer to the merchant (top level or inner), and only falls back to the largest drop when there is none. The amount still comes from balances.
 
+## Before and after, counted
+
+`npm run bench` takes each release's own `src/` out of git history, runs its `check --csv` against a local node that replays recorded RPC answers, and counts invoices whose status, amount or payer column is wrong. Needs a git clone (not a tarball), runs offline in about 20 seconds.
+
+| Case | Invoices | 0.1.0 wrong | 0.5.0 wrong |
+|---|---:|---:|---:|
+| Paid in parts, my devnet payments | 5 | 1 | 0 |
+| Paid twice or by two wallets, devnet | 2 | 1 | 0 |
+| Someone else paid the fee, devnet | 3 | 3 | 0 |
+| Someone else paid the fee, mainnet USDC | 100 | 100 | 0 |
+| USDC left an account nobody signed for, mainnet (right answer: hold the refund) | 28 | 28 | 0 |
+| Sender paid its own fee, mainnet USDC (control) | 100 | 0 | 0 |
+
+The mainnet rows are 228 USDC transfers from 2026-12-28, picked out of 1,167 read by [`bench/fetch-mainnet.mjs`](bench/fetch-mainnet.mjs) (read-only, public RPC). Each one becomes an invoice for exactly what arrived, attached by signature. The payer label comes from the transfer instruction's source account, which the code under test does not read for tokens. Raw answers are in `bench/mainnet/`, the devnet labels in `bench/truth-devnet.json`.
+
+What this does not show:
+- Parts and duplicates are only my own devnet invoices, 5 and 2 of them. Chain data does not say which transfers belong to one invoice, so I have no mainnet sample for either.
+- The 100 relayed payments came through 13 fee payers, one of them 29 times. 18 of the 28 unsigned ones are a single program sweeping deposit accounts. "Right" there means the refund is held for confirmation. The tool still doesn't know where it should go.
+- No payment in the sample had two signing wallets paying one merchant in a single transaction, so the limit below (only one of them named) is untested here. Exchange withdrawals look like normal signed payments and cannot be labeled from chain data at all.
+- The replay node never answers 429, so the rate-limit fix from 0.2.0 is not in these numbers.
+
 ## What is tested, and on what
 
 `test/fixtures/` holds real RPC responses, stored as returned:
@@ -195,6 +217,7 @@ src/rpc.js         read-only JSON-RPC client, waits out 429s
 src/tokens.js      mint registry, mint info from chain, exact amount conversion
 src/base58.js      base58 without dependencies
 examples/          offline replays of recorded runs
+bench/             old releases against recorded runs, plus the mainnet sample and its fetch script
 test/              node:test suite and recorded fixtures
 LEARNINGS.md       what broke in each Race Update, and what I changed
 ```
