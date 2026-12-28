@@ -36,7 +36,7 @@ export function slimPages(pages, picked) {
 }
 
 // Who moved USDC to whom, by instruction. The owner of the source account is the label;
-// the code under test never reads it this way for tokens.
+// up to 0.5.1 the code under test never read token instructions; from 0.5.2 it does.
 export function usdcTransfers(tx) {
   const keys = tx.transaction.message.accountKeys.map(keyOf);
   const acct = new Map();
