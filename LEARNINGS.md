@@ -4,8 +4,8 @@ Notes from building solpay-reconcile during Build Station: Winter Challenge. Eve
 
 | | Dec 10 | Now |
 |---|---|---|
-| Version | 0.1.0 | 0.5.2 |
-| Tests | 14 | 84 |
+| Version | 0.1.0 | 0.5.3 |
+| Tests | 14 | 89 |
 | My own devnet payments replayed in the tests | 0 | 84 (18 invoices, 60 of them on one) |
 | 3 invoices, 63 payments, one paid in 60 pieces | `check` dies on 429 | PAID. 107 s with an empty cache, 3.6 s after |
 
@@ -73,10 +73,12 @@ My bench only checked the CSV, and on 0.5.0 it was clean. So I ran `due`, the co
 
 Then a reviewer built a transaction where a second USDC transfer went to someone else, and 0.5.1 listed that sender as a payer too. The mainnet sample couldn't catch it, because I'd filtered those transactions out. 0.5.2 only counts accounts that transferred into the merchant.
 
+The next synthetic test was worse. One wallet paid 1 USDC straight to the merchant, another paid 10 through a router whose balance ended unchanged. 0.5.2 told the merchant to refund the 1 USDC wallet 2. 0.5.3 gives no refund address unless the transfers into the merchant all came from accounts that ended with less and cover what arrived (`PAYER_UNCERTAIN` otherwise). None of the 228 mainnet transactions trips it.
+
 What I took from it: test the line a merchant acts on, not the field that feeds it. And a sample you filtered can't find bugs in what you filtered out.
 
 `bench/run.mjs`, `node bench/show-due.mjs 0.4.0 M-002`, `test/reconcile.test.js`
 
 ## Still wrong
 
-When several accounts fund one token payment, 0.5.2 names all of them and holds the refund. I don't know whose share the excess was. Exchange withdrawals are still open too.
+On all 17 recorded multi-source payments the tool lists every source and asks for confirmation. I don't know whose share the excess was. Routed payments only get a "this is a guess"; the hops aren't traced. Exchange withdrawals are still open too.
