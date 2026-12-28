@@ -23,6 +23,7 @@ export const VERSIONS = [
   { version: '0.4.3', commit: '82a4264' },
   { version: '0.5.0', commit: 'e55c1ef' },
   { version: '0.5.1', commit: '4ffa03a' },
+  { version: '0.5.2', commit: '3afa898' },
 ];
 
 /** The four devnet runs merged into one node, with what I sent for each invoice. */
@@ -160,7 +161,7 @@ export async function runDue(srcDir, set) {
   let cur;
   for (const line of stdout.split(/\r?\n/)) {
     const head = line.match(/^(\S+)\s+(OVERPAID|UNDERPAID)\b/);
-    if (head) { cur = out[head[1]] = { plain: [], held: 0, mentioned: [] }; continue; }
+    if (head) { cur = out[head[1]] = { status: head[2], plain: [], held: 0, mentioned: [] }; continue; }
     if (!cur) continue;
     const plain = line.match(/^\s+refund \S+ to (\S+)/);
     if (plain) cur.plain.push(plain[1]);
@@ -171,16 +172,18 @@ export async function runDue(srcDir, set) {
 }
 
 /**
- * not-signed: wrong if `due` prints a plain refund line. several-sources: wrong unless every wallet
+ * Every invoice must show up as OVERPAID. not-signed: wrong if `due` prints a plain refund line or no confirm line. several-sources: wrong unless every wallet
  * that funded the payment is named. signed: wrong unless the one plain line goes to the sender.
  */
 export function scoreDue(out, truth) {
   const res = {};
   for (const t of truth) {
-    const o = out[t.id] ?? { plain: [], held: 0, mentioned: [] };
+    const o = out[t.id];
     for (const c of t.categories) {
       let why = '';
-      if (c === 'not-signed') why = o.plain.length ? `plain refund to ${o.plain[0].slice(0, 8)}` : '';
+      // An invoice `due` never printed is wrong too: the merchant got no advice at all.
+      if (!o || o.status !== 'OVERPAID') why = o ? `status ${o.status}` : 'not printed';
+      else if (c === 'not-signed') why = o.plain.length ? `plain refund to ${o.plain[0].slice(0, 8)}` : o.held ? '' : 'no confirm line';
       else if (c === 'several-sources') { const miss = t.payers.filter((p) => !o.mentioned.includes(p)); why = miss.length ? `${miss.length} of ${t.payers.length} sources not named` : ''; }
       else why = o.plain.length === 1 && t.payers.includes(o.plain[0]) && !o.held ? '' : `plain ${o.plain.map((p) => p.slice(0, 8)).join(' ') || 'none'}, held ${o.held}`;
       res[c] ??= { n: 0, wrong: [] };

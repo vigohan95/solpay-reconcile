@@ -111,3 +111,11 @@ test('current code names every source of a several-source payment, in the CSV an
   const o = overpaid(set);
   assert.deepEqual(scoreDue(await runDue(HERE, o), o.truth)['several-sources'], { n: 17, wrong: [] });
 });
+
+test('scoreDue counts an invoice that due never printed as wrong', async () => {
+  const o = overpaid(mainnetSet());
+  const out = await runDue(HERE, o);
+  for (const t of o.truth) if (t.kind === 'authority-not-signer' && t.payers.length === 1) delete out[t.id];
+  const s = scoreDue(out, o.truth);
+  assert.equal(s['not-signed'].wrong.length, 11);
+});
