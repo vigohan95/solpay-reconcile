@@ -93,10 +93,37 @@ function solSender(tx, recipient) {
   return who;
 }
 
-/** Where a refund should go: the wallet whose balance of the invoice asset dropped the most. */
+// Owners of the token accounts that parsed transfers into the recipient came from, largest first.
+// Another transfer in the same transaction, to someone else, is not a source of this payment.
+function tokenSources(tx, mint, recipient) {
+  const keys = accountKeys(tx);
+  const acct = new Map();
+  for (const b of [...(tx.meta?.preTokenBalances ?? []), ...(tx.meta?.postTokenBalances ?? [])]) acct.set(keys[b.accountIndex], b);
+  const all = [...tx.transaction.message.instructions, ...(tx.meta?.innerInstructions ?? []).flatMap((i) => i.instructions)];
+  const sent = new Map();
+  for (const ix of all) {
+    const info = /^spl-token/.test(ix.program ?? '') && ix.parsed?.type?.startsWith('transfer') ? ix.parsed.info : null;
+    const src = info && acct.get(info.source);
+    const dst = info && acct.get(info.destination);
+    if (!src || dst?.owner !== recipient || (info.mint ?? dst.mint) !== mint || src.owner === recipient) continue;
+    sent.set(src.owner, (sent.get(src.owner) ?? 0n) + BigInt(info.tokenAmount?.amount ?? info.amount ?? 0));
+  }
+  // A router that passes the tokens on ends the transaction where it started; it is not a source.
+  const deltas = balanceDeltas(tx);
+  return [...sent].filter(([owner]) => (deltas.get(owner)?.get(mint)?.delta ?? 0n) < 0n)
+    .sort((a, b) => (b[1] > a[1] ? 1 : b[1] < a[1] ? -1 : 0)).map(([owner]) => owner);
+}
+
+/**
+ * Where a refund should go. SOL: the source of the system transfer. A token: the source of the
+ * largest parsed transfer into the recipient. Otherwise the wallet whose balance dropped the most.
+ */
 function sender(tx, asset, recipient) {
   if (asset === SOL_KEY) {
     const from = solSender(tx, recipient);
+    if (from) return from;
+  } else {
+    const [from] = tokenSources(tx, asset, recipient);
     if (from) return from;
   }
   let who = null;
@@ -106,14 +133,6 @@ function sender(tx, asset, recipient) {
     if (owner !== recipient && d < low) { who = owner; low = d; }
   }
   return who;
-}
-
-// Every wallet whose balance of a token dropped. One payment can pull from several deposit accounts at once.
-function tokenSources(tx, asset, recipient) {
-  return [...balanceDeltas(tx)]
-    .filter(([owner, assets]) => owner !== recipient && (assets.get(asset)?.delta ?? 0n) < 0n)
-    .sort((a, b) => (a[1].get(asset).delta < b[1].get(asset).delta ? -1 : 1))
-    .map(([owner]) => owner);
 }
 
 /**
@@ -142,7 +161,7 @@ export function classify(invoice, txs) {
         signature,
         from,
         // An address that did not sign was not the one authorising the payment, so it is a weak refund target.
-        fromSigned: signers(tx).has(from),
+        fromSigned: (sources.length > 1 ? sources : [from]).every((a) => signers(tx).has(a)),
         feePayer: keys[0],
         ...(sources.length > 1 && { sources }),
         amount: fromBaseUnits(received, invoice.decimals),

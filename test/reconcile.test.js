@@ -528,3 +528,49 @@ test('a payment funded from several accounts names all of them and holds the ref
   assert.equal(s.refunds[0].signed, false);
   assert.deepEqual([...s.refunds[0].sources].sort(), [...l.payers].sort());
 });
+
+// Synthetic, built by hand: one jsonParsed transaction with USDC transfers between the given owners.
+function synthTx(signed, moves) {
+  const USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
+  const owners = [...new Set(moves.flatMap(([from, to]) => [from, to]))];
+  const keys = [...signed, ...owners.map((o) => `${o}-usdc`)];
+  const bal = Object.fromEntries(owners.map((o) => [o, 100_000_000n]));
+  const pre = { ...bal };
+  for (const [from, to, amount] of moves) { bal[from] -= BigInt(amount); bal[to] += BigInt(amount); }
+  const tb = (b) => owners.map((o) => ({ accountIndex: keys.indexOf(`${o}-usdc`), mint: USDC, owner: o, uiTokenAmount: { amount: String(b[o]), decimals: 6 } }));
+  return {
+    slot: 1,
+    meta: { err: null, preBalances: keys.map(() => 0), postBalances: keys.map(() => 0), preTokenBalances: tb(pre), postTokenBalances: tb(bal), innerInstructions: [] },
+    transaction: {
+      message: {
+        accountKeys: keys.map((k) => ({ pubkey: k, signer: signed.includes(k), writable: true })),
+        instructions: moves.map(([from, to, amount]) => ({
+          program: 'spl-token',
+          parsed: { type: 'transferChecked', info: { source: `${from}-usdc`, destination: `${to}-usdc`, authority: from, mint: USDC, tokenAmount: { amount: String(amount) } } },
+        })),
+      },
+    },
+  };
+}
+const usdcInv = (recipient, amount) => ({ id: 'X-1', recipient, token: 'USDC', mint: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', decimals: 6, amount });
+
+test('synthetic: a second transfer to someone else in the same transaction is not a source of the payment', () => {
+  const tx = synthTx(['walletA', 'walletB'], [['walletA', 'merchant', 10_000_000], ['walletB', 'other', 12_000_000]]);
+  const i = usdcInv('merchant', '9');
+  const r = classify(i, [{ signature: 's', tx }]);
+  assert.equal(r.payments[0].from, 'walletA');
+  assert.equal(r.payments[0].sources, undefined);
+  assert.ok(!r.flags.includes('SEVERAL_SOURCES'));
+  assert.equal(toCsv([r]).trim().split('\n')[1].split(',')[8], 'walletA');
+  assert.deepEqual(settle(i, r).refunds, [{ to: 'walletA', signed: true, amount: '1', signature: 's' }]);
+});
+
+test('synthetic: two signing wallets pay the same merchant in one transaction, both named, refund held', () => {
+  const tx = synthTx(['walletA', 'walletB'], [['walletA', 'merchant', 6_000_000], ['walletB', 'merchant', 5_000_000]]);
+  const i = usdcInv('merchant', '10');
+  const r = classify(i, [{ signature: 's', tx }]);
+  assert.deepEqual(r.payments[0].sources, ['walletA', 'walletB']);
+  assert.ok(r.flags.includes('SEVERAL_SOURCES'));
+  assert.ok(!r.flags.includes('PAYER_NOT_SIGNER'));
+  assert.equal(settle(i, r).refunds[0].signed, false);
+});

@@ -94,7 +94,7 @@ async function due() {
           console.log(`  refund ${f.amount} to ${f.to}  (paid in ${f.signature})`);
         } else {
           console.log(`  refund ${f.amount}, confirm the destination first  (paid in ${f.signature})`);
-          if (f.sources) console.log(`    ${f.sources.length} accounts funded this payment: ${f.sources.join(' ')}. Ask the payer where to send the refund.`);
+          if (f.sources) console.log(`    ${f.sources.length} accounts sent this payment, candidates: ${f.sources.join(' ')}. Ask the payer where to send the refund.`);
           else console.log(`    candidate ${f.to} did not sign this transaction. Ask the payer where to send the refund.`);
         }
       }
