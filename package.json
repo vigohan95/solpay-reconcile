@@ -8,6 +8,7 @@
   "engines": { "node": ">=20" },
   "scripts": {
     "test": "node --test",
-    "demo": "node src/cli.js demo"
+    "demo": "node src/cli.js demo",
+    "bench": "node bench/run.mjs"
   }
 }

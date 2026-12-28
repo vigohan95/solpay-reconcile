@@ -1,0 +1,223 @@
+{
+ "about": "What I sent for each of the 18 devnet invoices in test/fixtures. payers: the wallet each transfer instruction to the merchant came from (source of the system transfer, or owner of the source token account).",
+ "invoices": [
+  {
+   "id": "INV-EXACT",
+   "fixture": "devnet-reference-run",
+   "status": "PAID",
+   "received": "0.05",
+   "payers": [
+    "3AqVK4whPfnCCJ52hJvoHZ46MPsa8oRZaqaDgPtsipNX"
+   ],
+   "categories": [],
+   "note": "one payment"
+  },
+  {
+   "id": "INV-SHORT",
+   "fixture": "devnet-reference-run",
+   "status": "UNDERPAID",
+   "received": "0.03",
+   "payers": [
+    "3AqVK4whPfnCCJ52hJvoHZ46MPsa8oRZaqaDgPtsipNX"
+   ],
+   "categories": [],
+   "note": "sent 0.03 of 0.05"
+  },
+  {
+   "id": "INV-SPLIT",
+   "fixture": "devnet-reference-run",
+   "status": "PAID",
+   "received": "0.1",
+   "payers": [
+    "3AqVK4whPfnCCJ52hJvoHZ46MPsa8oRZaqaDgPtsipNX"
+   ],
+   "categories": [
+    "split"
+   ],
+   "note": "0.04 then 0.06"
+  },
+  {
+   "id": "INV-NOREF",
+   "fixture": "devnet-reference-run",
+   "status": "PAID",
+   "received": "0.02",
+   "payers": [
+    "3AqVK4whPfnCCJ52hJvoHZ46MPsa8oRZaqaDgPtsipNX"
+   ],
+   "categories": [],
+   "note": "no reference, attached by signature"
+  },
+  {
+   "id": "INV-DUP",
+   "fixture": "devnet-reference-run",
+   "status": "OVERPAID",
+   "received": "0.1",
+   "payers": [
+    "3AqVK4whPfnCCJ52hJvoHZ46MPsa8oRZaqaDgPtsipNX"
+   ],
+   "categories": [
+    "duplicate"
+   ],
+   "note": "0.05 sent twice"
+  },
+  {
+   "id": "INV-OVER",
+   "fixture": "devnet-reference-run",
+   "status": "OVERPAID",
+   "received": "0.04",
+   "payers": [
+    "3AqVK4whPfnCCJ52hJvoHZ46MPsa8oRZaqaDgPtsipNX"
+   ],
+   "categories": [],
+   "note": "one payment, 0.01 too much"
+  },
+  {
+   "id": "INV-DRIP",
+   "fixture": "devnet-reference-run",
+   "status": "PAID",
+   "received": "0.06",
+   "payers": [
+    "3AqVK4whPfnCCJ52hJvoHZ46MPsa8oRZaqaDgPtsipNX"
+   ],
+   "categories": [
+    "split"
+   ],
+   "note": "60 payments of 0.001"
+  },
+  {
+   "id": "C-EXACT",
+   "fixture": "devnet-usdc-run",
+   "status": "PAID",
+   "received": "5",
+   "payers": [
+    "3AqVK4whPfnCCJ52hJvoHZ46MPsa8oRZaqaDgPtsipNX"
+   ],
+   "categories": [],
+   "note": "one payment"
+  },
+  {
+   "id": "C-DEPOSIT",
+   "fixture": "devnet-usdc-run",
+   "status": "PAID",
+   "received": "6",
+   "payers": [
+    "3AqVK4whPfnCCJ52hJvoHZ46MPsa8oRZaqaDgPtsipNX"
+   ],
+   "categories": [
+    "split"
+   ],
+   "note": "4, then the 2 that due asked for"
+  },
+  {
+   "id": "C-TWO",
+   "fixture": "devnet-usdc-run",
+   "status": "OVERPAID",
+   "received": "1.7",
+   "payers": [
+    "HyQ1A4iXetcko2NPPJidQJ9DjhFaWD6Kse4izJDPbYMJ",
+    "3AqVK4whPfnCCJ52hJvoHZ46MPsa8oRZaqaDgPtsipNX"
+   ],
+   "categories": [
+    "duplicate",
+    "third-party"
+   ],
+   "note": "1.2 from one wallet, 0.5 from a second wallet whose fee a third wallet paid"
+  },
+  {
+   "id": "R-SMALL",
+   "fixture": "devnet-relay-run",
+   "status": "OVERPAID",
+   "received": "0.0015",
+   "payers": [
+    "HyQ1A4iXetcko2NPPJidQJ9DjhFaWD6Kse4izJDPbYMJ"
+   ],
+   "categories": [
+    "third-party"
+   ],
+   "note": "fee and rent paid by another wallet"
+  },
+  {
+   "id": "R-TINY",
+   "fixture": "devnet-relay-run",
+   "status": "OVERPAID",
+   "received": "0.0005",
+   "payers": [
+    "HyQ1A4iXetcko2NPPJidQJ9DjhFaWD6Kse4izJDPbYMJ"
+   ],
+   "categories": [
+    "third-party"
+   ],
+   "note": "fee and rent paid by another wallet, which lost more SOL than the payer"
+  },
+  {
+   "id": "U-EXACT",
+   "fixture": "devnet-token-run",
+   "status": "PAID",
+   "received": "25",
+   "payers": [
+    "3AqVK4whPfnCCJ52hJvoHZ46MPsa8oRZaqaDgPtsipNX"
+   ],
+   "categories": [],
+   "note": "one payment"
+  },
+  {
+   "id": "U-PART",
+   "fixture": "devnet-token-run",
+   "status": "PAID",
+   "received": "40",
+   "payers": [
+    "3AqVK4whPfnCCJ52hJvoHZ46MPsa8oRZaqaDgPtsipNX"
+   ],
+   "categories": [
+    "split"
+   ],
+   "note": "25 then 15"
+  },
+  {
+   "id": "U-OVER",
+   "fixture": "devnet-token-run",
+   "status": "OVERPAID",
+   "received": "12.5",
+   "payers": [
+    "3AqVK4whPfnCCJ52hJvoHZ46MPsa8oRZaqaDgPtsipNX"
+   ],
+   "categories": [],
+   "note": "one payment, 2.5 too much"
+  },
+  {
+   "id": "F-NAIVE",
+   "fixture": "devnet-token-run",
+   "status": "PAID",
+   "received": "25",
+   "payers": [
+    "3AqVK4whPfnCCJ52hJvoHZ46MPsa8oRZaqaDgPtsipNX"
+   ],
+   "categories": [
+    "split"
+   ],
+   "note": "1% fee mint: 25, then 0.25, then 0.002526 sent"
+  },
+  {
+   "id": "F-GROSS",
+   "fixture": "devnet-token-run",
+   "status": "PAID",
+   "received": "25",
+   "payers": [
+    "3AqVK4whPfnCCJ52hJvoHZ46MPsa8oRZaqaDgPtsipNX"
+   ],
+   "categories": [],
+   "note": "1% fee mint, grossed-up link"
+  },
+  {
+   "id": "F-CAP",
+   "fixture": "devnet-token-run",
+   "status": "PAID",
+   "received": "1000",
+   "payers": [
+    "3AqVK4whPfnCCJ52hJvoHZ46MPsa8oRZaqaDgPtsipNX"
+   ],
+   "categories": [],
+   "note": "1% fee mint, fee at its cap of 5"
+  }
+ ]
+}
