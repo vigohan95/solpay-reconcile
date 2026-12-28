@@ -150,7 +150,7 @@ The relayer lost more, so 0.4.2 said `refund 0.0001 to 7saFJ3wd...`. Both signed
 
 ## Before and after, counted
 
-`npm run bench` takes each release's own `src/` out of git history and runs it against a local node that replays recorded RPC answers. It runs `check --csv` on every invoice, and `due` on copies of the mainnet invoices made to look overpaid. It counts the invoices each release gets wrong. Needs a git clone, not a tarball. Offline, about 15 seconds.
+`npm run bench` takes each release's own `src/` out of git history and runs it against a local node that replays recorded RPC answers. It runs `check --csv` on every invoice, and `due` on copies of the mainnet invoices made to look overpaid. It counts the invoices each release gets wrong. Needs a git clone, not a tarball. Offline, about 15 seconds. To see one release's `due` output for one invoice: `node bench/show-due.mjs 0.4.0 M-002`.
 
 | Case | Invoices | 0.1.0 wrong | 0.5.0 wrong | 0.5.1 wrong |
 |---|---:|---:|---:|---:|
