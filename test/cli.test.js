@@ -147,3 +147,15 @@ test('cli due (synthetic): money through a token account opened and closed in th
   assert.doesNotMatch(due, /refund \S+ to /);
   assert.match(due, /confirm the destination first/);
 });
+
+test('cli due (synthetic): the source received tokens in an account it opened and closed in the same transaction, no refund line', async (t) => {
+  const tempOfRouter = (tx) => {
+    for (const k of ['preTokenBalances', 'postTokenBalances']) tx.meta[k] = tx.meta[k].filter((b) => b.owner !== 'routerD');
+    tx.transaction.message.instructions.unshift({ program: 'spl-token', parsed: { type: 'initializeAccount3',
+      info: { account: 'routerD-usdc', mint: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', owner: 'router' } } });
+    return tx;
+  };
+  const due = await synthDue(t, ['walletA', 'router'], [['walletA', 'routerD', 10_000_000], ['router', 'merchant', 10_000_000], ['routerD', 'other', 10_000_000]], '9', tempOfRouter);
+  assert.doesNotMatch(due, /refund \S+ to /);
+  assert.match(due, /confirm the destination first/);
+});

@@ -103,13 +103,18 @@ function tokenSources(tx, mint, recipient, received) {
   const acct = new Map();
   for (const b of [...(tx.meta?.preTokenBalances ?? []), ...(tx.meta?.postTokenBalances ?? [])]) acct.set(keys[b.accountIndex], b);
   const all = [...tx.transaction.message.instructions, ...(tx.meta?.innerInstructions ?? []).flatMap((i) => i.instructions)];
+  // An account opened and closed inside the transaction is in neither balance list; its initialize instruction still names the owner.
+  for (const ix of all) {
+    const info = /^spl-token/.test(ix.program ?? '') && ix.parsed?.type?.startsWith('initializeAccount') ? ix.parsed.info : null;
+    if (info?.account && !acct.has(info.account)) acct.set(info.account, { owner: info.owner, mint: info.mint });
+  }
   const moves = [];
   for (const ix of all) {
     const info = /^spl-token/.test(ix.program ?? '') && ix.parsed?.type?.startsWith('transfer') ? ix.parsed.info : null;
     const src = info && acct.get(info.source);
     const dst = info && acct.get(info.destination);
     const amount = BigInt(info?.tokenAmount?.amount ?? info?.amount ?? 0);
-    // An account opened and closed inside the transaction is in neither balance list; its owner stays unknown.
+    // Without an initialize instruction such an account's owner stays unknown.
     if (dst && amount > 0n && (info.mint ?? dst.mint) === mint && src?.owner !== dst.owner) moves.push({ from: src?.owner ?? null, to: dst.owner, amount });
   }
   const sent = new Map();
