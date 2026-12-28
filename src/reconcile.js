@@ -108,6 +108,14 @@ function sender(tx, asset, recipient) {
   return who;
 }
 
+// Every wallet whose balance of a token dropped. One payment can pull from several deposit accounts at once.
+function tokenSources(tx, asset, recipient) {
+  return [...balanceDeltas(tx)]
+    .filter(([owner, assets]) => owner !== recipient && (assets.get(asset)?.delta ?? 0n) < 0n)
+    .sort((a, b) => (a[1].get(asset).delta < b[1].get(asset).delta ? -1 : 1))
+    .map(([owner]) => owner);
+}
+
 /**
  * Classify one invoice against the transactions that reference it.
  * `txs` is [{ signature, tx }], where tx is a getTransaction(jsonParsed) result
@@ -129,12 +137,14 @@ export function classify(invoice, txs) {
     if (received > 0n) {
       const keys = accountKeys(tx);
       const from = sender(tx, invoice.mint ?? SOL_KEY, invoice.recipient) ?? keys[0];
+      const sources = invoice.mint ? tokenSources(tx, invoice.mint, invoice.recipient) : [];
       payments.push({
         signature,
         from,
         // An address that did not sign was not the one authorising the payment, so it is a weak refund target.
         fromSigned: signers(tx).has(from),
         feePayer: keys[0],
+        ...(sources.length > 1 && { sources }),
         amount: fromBaseUnits(received, invoice.decimals),
         blockTime: tx.blockTime ?? null,
         slot: tx.slot ?? null,
@@ -159,6 +169,7 @@ export function classify(invoice, txs) {
   if (failed) flags.push('FAILED_ATTEMPTS');
   if (missing) flags.push('TX_NOT_AVAILABLE');
   if (payments.some((p) => !p.fromSigned)) flags.push('PAYER_NOT_SIGNER');
+  if (payments.some((p) => p.sources)) flags.push('SEVERAL_SOURCES');
 
   return {
     id: invoice.id,
@@ -193,7 +204,8 @@ export function settle(invoice, result, fee = null) {
     if (left === 0n) break;
     const paid = toBaseUnits(p.amount, d);
     const back = paid < left ? paid : left;
-    refunds.push({ to: p.from, signed: p.fromSigned, amount: fromBaseUnits(back, d), signature: p.signature });
+    // With several sources nobody can say from chain data whose share the excess was.
+    refunds.push({ to: p.from, signed: p.fromSigned && !p.sources, amount: fromBaseUnits(back, d), signature: p.signature, ...(p.sources && { sources: p.sources }) });
     left -= back;
   }
   return { action: 'refund', excess: fromBaseUnits(diff, d), refunds };
@@ -205,7 +217,7 @@ export function toCsv(results) {
   const rows = results.map((r) => [
     r.id, r.status, r.token, r.due, r.received, r.difference, r.feeWithheld,
     r.flags.join(' '),
-    [...new Set(r.payments.map((p) => p.from))].join(' '),
+    [...new Set(r.payments.flatMap((p) => p.sources ?? [p.from]))].join(' '),
     r.payments.map((p) => p.signature).join(' '),
     r.payments.map((p) => (p.blockTime ? new Date(p.blockTime * 1000).toISOString() : '')).join(' '),
   ]);

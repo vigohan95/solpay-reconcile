@@ -512,3 +512,19 @@ test('a SOL payment with no system transfer to the recipient falls back to the l
   const r = classify(relayInvoice('R-TINY'), [{ signature: 'x', tx }]);
   assert.equal(r.payments[0].from, RELAYER);
 });
+
+// Real mainnet transaction from bench/mainnet/sample.json: a program moves 22.65 USDC to one
+// merchant out of five deposit accounts, none of whose owners signed.
+test('a payment funded from several accounts names all of them and holds the refund', () => {
+  const sample = JSON.parse(readFileSync(new URL('../bench/mainnet/sample.json', import.meta.url), 'utf8'));
+  const l = sample.labels.find((x) => x.signature.startsWith('5PiCthJa9q'));
+  const i = { id: 'M-017', recipient: l.recipient, token: 'USDC', mint: sample.mint, decimals: 6, amount: '22.649999' };
+  const r = classify(i, [{ signature: l.signature, tx: sample.transactions[l.signature] }]);
+  assert.ok(r.flags.includes('SEVERAL_SOURCES'));
+  assert.deepEqual([...r.payments[0].sources].sort(), [...l.payers].sort());
+  const payerColumn = toCsv([r]).trim().split('\n')[1].split(',')[8].split(' ');
+  assert.deepEqual(payerColumn.sort(), [...l.payers].sort());
+  const s = settle(i, r);
+  assert.equal(s.refunds[0].signed, false);
+  assert.deepEqual([...s.refunds[0].sources].sort(), [...l.payers].sort());
+});
