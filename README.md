@@ -1,5 +1,7 @@
 # solpay-reconcile
 
+Early releases of this tool put the relayer in the payer column whenever someone else paid the gas for a USDC payment. Now it names the wallet whose USDC went down. `npm run bench` shows the before and after on 100 recorded mainnet transfers. It runs offline in about 15 seconds and there's nothing to install. The counts are [here](#before-and-after-counted).
+
 Invoice-level reconciliation for Solana Pay stablecoin payments.
 
 Creating a Solana Pay link and flipping an invoice from `PENDING` to `PAID` is a solved problem. This tool is for what happens when the payment is *not* clean: the client paid short, paid twice, paid in the wrong token, paid in two parts, or paid by plain transfer without the invoice reference. It answers one question per invoice, from chain data only: **what exactly arrived, and how far is it from what was due?**
@@ -41,7 +43,7 @@ Amounts never come from transfer instructions. The amount written in an instruct
 Requires Node.js 20 or newer. There are no dependencies and nothing to install.
 
 ```bash
-npm test            # 74 tests, offline, against recorded real transactions
+npm test            # 81 tests, offline, against recorded real transactions
 npm run bench       # every release from git history against the same recordings, wrong answers counted
 npm run demo        # end-to-end against public devnet data, read-only
 node examples/replay-dup.mjs   # one invoice paid twice, replayed offline with a refreshed and a frozen signature list
@@ -148,23 +150,30 @@ The relayer lost more, so 0.4.2 said `refund 0.0001 to 7saFJ3wd...`. Both signed
 
 ## Before and after, counted
 
-`npm run bench` takes each release's own `src/` out of git history, runs its `check --csv` against a local node that replays recorded RPC answers, and counts invoices whose status, amount or payer column is wrong. Needs a git clone (not a tarball), runs offline in about 20 seconds.
+`npm run bench` takes each release's own `src/` out of git history and runs it against a local node that replays recorded RPC answers. It runs `check --csv` on every invoice, and `due` on copies of the mainnet invoices made to look overpaid. It counts the invoices each release gets wrong. Needs a git clone, not a tarball. Offline, about 15 seconds.
 
-| Case | Invoices | 0.1.0 wrong | 0.5.0 wrong |
-|---|---:|---:|---:|
-| Paid in parts, my devnet payments | 5 | 1 | 0 |
-| Paid twice or by two wallets, devnet | 2 | 1 | 0 |
-| Someone else paid the fee, devnet | 3 | 3 | 0 |
-| Someone else paid the fee, mainnet USDC | 100 | 100 | 0 |
-| USDC left an account nobody signed for, mainnet (right answer: hold the refund) | 28 | 28 | 0 |
-| Sender paid its own fee, mainnet USDC (control) | 100 | 0 | 0 |
+| Case | Invoices | 0.1.0 wrong | 0.5.0 wrong | 0.5.1 wrong |
+|---|---:|---:|---:|---:|
+| Paid in parts, my devnet payments | 5 | 1 | 0 | 0 |
+| Paid twice or by two wallets, devnet: payer address in the CSV | 2 | 1 | 0 | 0 |
+| Someone else paid the fee, devnet | 3 | 3 | 0 | 0 |
+| Someone else paid the fee, mainnet USDC | 100 | 100 | 0 | 0 |
+| Owner of the source did not sign, mainnet: CSV lacks `PAYER_NOT_SIGNER` | 28 | 28 | 0 | 0 |
+| Same 28, overpaid: `due` prints a plain refund address | 28 | no `due` (0.4.0: 28) | 0 | 0 |
+| Same 28, paid out of several accounts: CSV and `due` name only one | 17 | 17 | 17 | 0 |
+| Sender paid its own fee, mainnet USDC (control) | 100 | 0 | 0 | 0 |
 
-The mainnet rows are 228 USDC transfers from 2026-12-28, picked out of 1,167 read by [`bench/fetch-mainnet.mjs`](bench/fetch-mainnet.mjs) (read-only, public RPC). Each one becomes an invoice for exactly what arrived, attached by signature. The payer label comes from the transfer instruction's source account, which the code under test does not read for tokens. Raw answers are in `bench/mainnet/`, the devnet labels in `bench/truth-devnet.json`.
+How to read it:
+- The rows overlap. `C-TWO` is in both the paid-twice and the fee rows, and the paid-twice miss in 0.1.0 is that one payer address. Its status and amount were right. Don't add the rows up.
+- The 100 relayed transfers were picked because the fee payer is not the sender, and 0.1.0 always took the fee payer. So 100 of 100 follows from how I picked them. It shows the mistake was systematic. It says nothing about how often it happens on mainnet.
+- The unsigned row only checks that the CSV warns. The `due` row is the command a merchant would run: each invoice is made due 0.000001 USDC less than what arrived. The invoices are made up, the transactions are real, no refund was sent. 0.4.0 printed the refund address and then the warning. 0.4.1 holds the refund and asks. On the 200 signed transfers every release from 0.3.0 sends the refund line to the labelled sender.
+- The several-accounts row was still wrong in 0.5.0. In `M-017` a program paid one merchant 22.65 USDC out of five deposit accounts and the tool named the one that gave 17. 0.5.1 lists all five and holds the refund (`SEVERAL_SOURCES`). It still cannot say whose share the excess was. All 17 come from the same program, and SOL invoices still name one sender.
 
-What this does not show:
+The mainnet rows are 228 USDC transfers from 2026-12-28, picked out of 1,167 read by [`bench/fetch-mainnet.mjs`](bench/fetch-mainnet.mjs) (read-only, public RPC). The relayed ones came through 13 fee payers, one of them 29 times. The payer label comes from the transfer instruction's source account, which the code under test does not read for tokens. `bench/mainnet/` keeps those 228 answers with memos and program logs removed. Removing them left every release's CSV unchanged. 17 labels were changed once, from several payers to unsigned source, and `sample.json` lists them under `changes`. Devnet labels are in `bench/truth-devnet.json`.
+
+Not covered:
 - Parts and duplicates are only my own devnet invoices, 5 and 2 of them. Chain data does not say which transfers belong to one invoice, so I have no mainnet sample for either.
-- The 100 relayed payments came through 13 fee payers, one of them 29 times. 18 of the 28 unsigned ones are a single program sweeping deposit accounts. "Right" there means the refund is held for confirmation. The tool still doesn't know where it should go.
-- No payment in the sample had two signing wallets paying one merchant in a single transaction, so the limit below (only one of them named) is untested here. Exchange withdrawals look like normal signed payments and cannot be labeled from chain data at all.
+- Exchange withdrawals look like normal signed payments. Chain data cannot label them.
 - The replay node never answers 429, so the rate-limit fix from 0.2.0 is not in these numbers.
 
 ## What is tested, and on what
@@ -190,9 +199,9 @@ Still **synthetic**, and marked so in the test file: a duplicate built by presen
 - The refund address is a guess. For SOL it is the source of the system transfer to the merchant. For a token it is the wallet whose balance of the invoice token dropped the most in that transaction. For a token sent straight from a wallet, with or without a relayer paying the fee, that is the payer. It is wrong when:
   - the money came out of an exchange withdrawal (that is the exchange's hot wallet), a payment processor, or a multisig vault;
   - the payer swapped into USDC through a DEX in the same transaction. The USDC left the pool's vault, so the pool gets named, not the customer;
-  - several wallets funded the same transaction. Only one is named.
+  - several wallets funded the same transaction. Since 0.5.1 a token invoice lists every one of them and `due` holds the refund (`SEVERAL_SOURCES`), but it cannot say whose share the excess was. A SOL invoice still names one.
 
-  One check helps. On the mainnet swap fixture, a wallet ends up with 4.999998 USDC. Treated as payment for a hypothetical 4 USDC invoice, the refund guess is `EPUHjse...`, a token account on the swap route, and it never signed the transaction. `check` now flags that mismatch (`PAYER_NOT_SIGNER`) and `due` asks you to confirm the destination instead of printing a plain refund line. The same check should flag a program-controlled vault picked by the guess, but I have not tested one. It also fires on payments sent by a delegate or a native SPL multisig, where the wallet may still be the right one. It misses the exchange withdrawal: the hot wallet signs. A signature is a clue, not proof of where a refund belongs.
+  One check helps. On the mainnet swap fixture, a wallet ends up with 4.999998 USDC. Treated as payment for a hypothetical 4 USDC invoice, the refund guess is `EPUHjse...`, a token account on the swap route, and it never signed the transaction. `check` now flags that mismatch (`PAYER_NOT_SIGNER`) and `due` asks you to confirm the destination instead of printing a plain refund line. On 28 recorded mainnet transfers where the owner of the source did not sign, it fired every time (see the bench above). It also fires on payments sent by a delegate or a native SPL multisig, where the wallet may still be the right one. It misses the exchange withdrawal: the hot wallet signs. A signature is a clue, not proof of where a refund belongs.
 
   Check with the payer before sending a refund.
 - `due` reads the fee from the mint at the moment you run it. If the fee authority changes it before the payer sends, the amount is off again. For the registry tokens `create` does not read the fee at all (USDG and PYUSD are at 0 today); only `--mint` and `due` do.

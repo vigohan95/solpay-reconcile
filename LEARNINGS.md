@@ -4,8 +4,8 @@ Notes from building solpay-reconcile during Build Station: Winter Challenge. Eve
 
 | | Dec 10 | Now |
 |---|---|---|
-| Version | 0.1.0 | 0.5.0 |
-| Tests | 14 | 74 |
+| Version | 0.1.0 | 0.5.1 |
+| Tests | 14 | 81 |
 | My own devnet payments replayed in the tests | 0 | 84 (18 invoices, 60 of them on one) |
 | 3 invoices, 63 payments, one paid in 60 pieces | `check` dies on 429 | PAID. 107 s with an empty cache, 3.6 s after |
 
@@ -67,4 +67,4 @@ The video isn't posted yet. `test/cache.test.js`, and [`examples/replay-dup.mjs`
 
 ## Still wrong
 
-When several wallets fund one transaction, only one of them is named for the refund. Exchange withdrawals are still open too.
+When several accounts fund one token payment, 0.5.1 names all of them and holds the refund. I don't know whose share the excess was. Exchange withdrawals are still open too.
