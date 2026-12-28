@@ -4,8 +4,8 @@ Notes from building solpay-reconcile during Build Station: Winter Challenge. Eve
 
 | | Dec 10 | Now |
 |---|---|---|
-| Version | 0.1.0 | 0.5.6 |
-| Tests | 14 | 93 |
+| Version | 0.1.0 | 0.5.7 |
+| Tests | 14 | 94 |
 | My own devnet payments replayed in the tests | 0 | 84 (18 invoices, 60 of them on one) |
 | 3 invoices, 63 payments, one paid in 60 pieces | `check` dies on 429 | PAID. 107 s with an empty cache, 3.6 s after |
 
@@ -77,7 +77,7 @@ The next synthetic test was worse. One wallet paid 1 USDC straight to the mercha
 
 0.5.3 still had a two-transfer hole: A sends B 10, B sends the merchant 11. B lost 1 and was told to get 2 back. 0.5.4 counts a source only for what it actually lost, and doesn't trust a source that was paid in the same transaction.
 
-That check went blind once more: if the money reached the source through a token account opened and closed in the same transaction, the account isn't in the before or after balances, and I was throwing its transfer away. Balances before and after a transaction don't show accounts that only lived inside it. 0.5.5 keeps those transfers, and 0.5.6 reads such an account's owner from its initialize instruction.
+That check went blind once more: if the money reached the source through a token account opened and closed in the same transaction, the account isn't in the before or after balances, and I was throwing its transfer away. Balances before and after a transaction don't show accounts that only lived inside it. 0.5.5 keeps those transfers, and 0.5.6 reads such an account's owner from its initialize instruction. Which broke when the owner changed in the same transaction; 0.5.7 asks then. An account with neither a balance entry nor an initialize instruction stays invisible, and that's written down as a limit.
 
 What I took from it: test the line a merchant acts on, not the field that feeds it. And a sample you filtered can't find bugs in what you filtered out.
 

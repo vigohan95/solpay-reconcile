@@ -28,6 +28,7 @@ export const VERSIONS = [
   { version: '0.5.4', commit: '5095715' },
   { version: '0.5.5', commit: 'ed292d1' },
   { version: '0.5.6', commit: '02b275f' },
+  { version: '0.5.7', commit: '0cc41ec' },
 ];
 
 /** The four devnet runs merged into one node, with what I sent for each invoice. */
