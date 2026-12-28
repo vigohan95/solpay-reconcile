@@ -159,3 +159,17 @@ test('cli due (synthetic): the source received tokens in an account it opened an
   assert.doesNotMatch(due, /refund \S+ to /);
   assert.match(due, /confirm the destination first/);
 });
+
+test('cli due (synthetic): an account whose owner changed inside the transaction gets no refund line', async (t) => {
+  const handedOver = (tx) => {
+    for (const k of ['preTokenBalances', 'postTokenBalances']) tx.meta[k] = tx.meta[k].filter((b) => b.owner !== 'tempD');
+    tx.transaction.message.instructions.unshift(
+      { program: 'spl-token', parsed: { type: 'initializeAccount3', info: { account: 'tempD-usdc', mint: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', owner: 'walletA' } } },
+      { program: 'spl-token', parsed: { type: 'setAuthority', info: { account: 'tempD-usdc', authorityType: 'accountOwner', newAuthority: 'router', authority: 'walletA' } } },
+    );
+    return tx;
+  };
+  const due = await synthDue(t, ['walletA', 'router'], [['walletA', 'tempD', 10_000_000], ['tempD', 'merchant', 10_000_000]], '9', handedOver);
+  assert.doesNotMatch(due, /refund \S+ to /);
+  assert.match(due, /confirm the destination first/);
+});

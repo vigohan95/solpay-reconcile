@@ -109,14 +109,21 @@ function tokenSources(tx, mint, recipient, received) {
     if (info?.account && !acct.has(info.account)) acct.set(info.account, { owner: info.owner, mint: info.mint });
   }
   const moves = [];
+  const touched = new Set();
   for (const ix of all) {
     const info = /^spl-token/.test(ix.program ?? '') && ix.parsed?.type?.startsWith('transfer') ? ix.parsed.info : null;
     const src = info && acct.get(info.source);
     const dst = info && acct.get(info.destination);
     const amount = BigInt(info?.tokenAmount?.amount ?? info?.amount ?? 0);
     // Without an initialize instruction such an account's owner stays unknown.
-    if (dst && amount > 0n && (info.mint ?? dst.mint) === mint && src?.owner !== dst.owner) moves.push({ from: src?.owner ?? null, to: dst.owner, amount });
+    if (dst && amount > 0n && (info.mint ?? dst.mint) === mint) {
+      touched.add(info.source).add(info.destination);
+      if (src?.owner !== dst.owner) moves.push({ from: src?.owner ?? null, to: dst.owner, amount });
+    }
   }
+  // An owner handed over mid-transaction makes every owner name above a guess for that account.
+  const rekeyed = all.some((ix) => /^spl-token/.test(ix.program ?? '') && ix.parsed?.type === 'setAuthority'
+    && ix.parsed.info?.authorityType === 'accountOwner' && touched.has(ix.parsed.info.account));
   const sent = new Map();
   for (const m of moves) if (m.to === recipient && m.from) sent.set(m.from, (sent.get(m.from) ?? 0n) + m.amount);
   const unknownIn = moves.some((m) => m.to === recipient && !m.from);
@@ -128,7 +135,7 @@ function tokenSources(tx, mint, recipient, received) {
   const fed = moves.some((m) => sent.has(m.to));
   return {
     sources: fell.sort((a, b) => (b[1] > a[1] ? 1 : b[1] < a[1] ? -1 : 0)).map(([owner]) => owner),
-    certain: sent.size > 0 && !unknownIn && fell.length === sent.size && !fed && explained >= received,
+    certain: sent.size > 0 && !unknownIn && !rekeyed && fell.length === sent.size && !fed && explained >= received,
   };
 }
 
