@@ -100,3 +100,17 @@ test('cli inspect marks the accounts that signed', async (t) => {
   assert.match(line('38rQQdnYpBdJNLhJ1PjDvkFz9uuBPqssTURYPDy1gopg', 'USDC'), /\+4\.999998 USDC .*signed$/);
   assert.doesNotMatch(line('EPUHjseXG3izk3MVUJ1PcyWT9xeBhtAnq8gUpq3j8Uni', 'USDC'), /signed/);
 });
+
+test('cli due on a routed payment says the source is a guess, with no refund line', async (t) => {
+  const { synthTx } = await import('./synth.js');
+  const tx = synthTx(['walletA', 'walletB'], [['walletA', 'router', 10_000_000], ['router', 'merchant', 10_000_000], ['walletB', 'other', 12_000_000]]);
+  const rpc = await node({ signatures: {}, transactions: { s1: tx } });
+  const dir = mkdtempSync(join(tmpdir(), 'solpay-'));
+  t.after(() => { rpc.close(); rmSync(dir, { recursive: true, force: true }); });
+  writeFileSync(join(dir, 'invoices.json'), JSON.stringify([{ id: 'X-1', cluster: 'mainnet-beta', recipient: 'merchant', token: 'USDC',
+    mint: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', decimals: 6, amount: '9', reference: 'CdWmvMm9nkW4p8DPsEc1XLVdvNg5w86ixK6RvVymDEEi', attached: ['s1'] }]));
+  const due = await cli(['due', '--rpc', rpc.url], dir);
+  assert.doesNotMatch(due, /refund 1 to /);
+  assert.match(due, /refund 1, confirm the destination first/);
+  assert.match(due, /passed through an account/);
+});

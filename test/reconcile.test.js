@@ -461,7 +461,9 @@ test('real mainnet swap: USDC that left a program-controlled account names that 
   assert.equal(r.payments[0].from, pool);
   assert.equal(r.payments[0].fromSigned, false);
   assert.ok(r.flags.includes('PAYER_NOT_SIGNER'));
-  assert.deepEqual(settle(i, r).refunds, [{ to: pool, signed: false, amount: '0.999998', signature: MAIN_SIG }]);
+  // The USDC reached 38rQ... through a router account that ended where it started, so the name is a guess too.
+  assert.ok(r.flags.includes('PAYER_UNCERTAIN'));
+  assert.deepEqual(settle(i, r).refunds, [{ to: pool, signed: false, amount: '0.999998', signature: MAIN_SIG, uncertain: true, fromSigned: false }]);
 });
 
 // The same mainnet swap fetched with encoding "json": 6 static keys, 36 more loaded from lookup tables.
@@ -529,29 +531,8 @@ test('a payment funded from several accounts names all of them and holds the ref
   assert.deepEqual([...s.refunds[0].sources].sort(), [...l.payers].sort());
 });
 
-// Synthetic, built by hand: one jsonParsed transaction with USDC transfers between the given owners.
-function synthTx(signed, moves) {
-  const USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
-  const owners = [...new Set(moves.flatMap(([from, to]) => [from, to]))];
-  const keys = [...signed, ...owners.map((o) => `${o}-usdc`)];
-  const bal = Object.fromEntries(owners.map((o) => [o, 100_000_000n]));
-  const pre = { ...bal };
-  for (const [from, to, amount] of moves) { bal[from] -= BigInt(amount); bal[to] += BigInt(amount); }
-  const tb = (b) => owners.map((o) => ({ accountIndex: keys.indexOf(`${o}-usdc`), mint: USDC, owner: o, uiTokenAmount: { amount: String(b[o]), decimals: 6 } }));
-  return {
-    slot: 1,
-    meta: { err: null, preBalances: keys.map(() => 0), postBalances: keys.map(() => 0), preTokenBalances: tb(pre), postTokenBalances: tb(bal), innerInstructions: [] },
-    transaction: {
-      message: {
-        accountKeys: keys.map((k) => ({ pubkey: k, signer: signed.includes(k), writable: true })),
-        instructions: moves.map(([from, to, amount]) => ({
-          program: 'spl-token',
-          parsed: { type: 'transferChecked', info: { source: `${from}-usdc`, destination: `${to}-usdc`, authority: from, mint: USDC, tokenAmount: { amount: String(amount) } } },
-        })),
-      },
-    },
-  };
-}
+import { synthTx } from './synth.js';
+
 const usdcInv = (recipient, amount) => ({ id: 'X-1', recipient, token: 'USDC', mint: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', decimals: 6, amount });
 
 test('synthetic: a second transfer to someone else in the same transaction is not a source of the payment', () => {
@@ -573,4 +554,28 @@ test('synthetic: two signing wallets pay the same merchant in one transaction, b
   assert.ok(r.flags.includes('SEVERAL_SOURCES'));
   assert.ok(!r.flags.includes('PAYER_NOT_SIGNER'));
   assert.equal(settle(i, r).refunds[0].signed, false);
+});
+
+test('synthetic: a payment through a router plus an unrelated transfer gives no refund address', () => {
+  const tx = synthTx(['walletA', 'walletB'], [['walletA', 'router', 10_000_000], ['router', 'merchant', 10_000_000], ['walletB', 'other', 12_000_000]]);
+  const i = usdcInv('merchant', '9');
+  const r = classify(i, [{ signature: 's', tx }]);
+  assert.ok(r.flags.includes('PAYER_UNCERTAIN'));
+  assert.equal(settle(i, r).refunds[0].signed, false);
+});
+
+test('synthetic: routed 10 plus a direct 1 from B does not send B the whole excess', () => {
+  const tx = synthTx(['walletA', 'walletB'], [['walletA', 'router', 10_000_000], ['router', 'merchant', 10_000_000], ['walletB', 'merchant', 1_000_000]]);
+  const i = usdcInv('merchant', '9');
+  const r = classify(i, [{ signature: 's', tx }]);
+  assert.ok(r.flags.includes('PAYER_UNCERTAIN'));
+  assert.ok(settle(i, r).refunds.every((f) => !f.signed));
+});
+
+test('synthetic: a zero-amount transfer to the merchant is not a source', () => {
+  const tx = synthTx(['walletA', 'walletB'], [['walletA', 'merchant', 10_000_000], ['walletB', 'merchant', 0], ['walletB', 'other', 2_000_000]]);
+  const i = usdcInv('merchant', '9');
+  const r = classify(i, [{ signature: 's', tx }]);
+  assert.equal(r.payments[0].from, 'walletA');
+  assert.deepEqual(settle(i, r).refunds, [{ to: 'walletA', signed: true, amount: '1', signature: 's' }]);
 });

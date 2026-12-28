@@ -95,7 +95,9 @@ function solSender(tx, recipient) {
 
 // Owners of the token accounts that parsed transfers into the recipient came from, largest first.
 // Another transfer in the same transaction, to someone else, is not a source of this payment.
-function tokenSources(tx, mint, recipient) {
+// `certain` is false when the inflow can't all be pinned on owners whose balance fell: a router that
+// passed the tokens on, no parsed transfer at all, or more arriving than the transfers explain.
+function tokenSources(tx, mint, recipient, received) {
   const keys = accountKeys(tx);
   const acct = new Map();
   for (const b of [...(tx.meta?.preTokenBalances ?? []), ...(tx.meta?.postTokenBalances ?? [])]) acct.set(keys[b.accountIndex], b);
@@ -105,13 +107,17 @@ function tokenSources(tx, mint, recipient) {
     const info = /^spl-token/.test(ix.program ?? '') && ix.parsed?.type?.startsWith('transfer') ? ix.parsed.info : null;
     const src = info && acct.get(info.source);
     const dst = info && acct.get(info.destination);
-    if (!src || dst?.owner !== recipient || (info.mint ?? dst.mint) !== mint || src.owner === recipient) continue;
-    sent.set(src.owner, (sent.get(src.owner) ?? 0n) + BigInt(info.tokenAmount?.amount ?? info.amount ?? 0));
+    const amount = BigInt(info?.tokenAmount?.amount ?? info?.amount ?? 0);
+    if (!src || amount === 0n || dst?.owner !== recipient || (info.mint ?? dst.mint) !== mint || src.owner === recipient) continue;
+    sent.set(src.owner, (sent.get(src.owner) ?? 0n) + amount);
   }
-  // A router that passes the tokens on ends the transaction where it started; it is not a source.
   const deltas = balanceDeltas(tx);
-  return [...sent].filter(([owner]) => (deltas.get(owner)?.get(mint)?.delta ?? 0n) < 0n)
-    .sort((a, b) => (b[1] > a[1] ? 1 : b[1] < a[1] ? -1 : 0)).map(([owner]) => owner);
+  const fell = [...sent].filter(([owner]) => (deltas.get(owner)?.get(mint)?.delta ?? 0n) < 0n);
+  const explained = fell.reduce((n, [, a]) => n + a, 0n);
+  return {
+    sources: fell.sort((a, b) => (b[1] > a[1] ? 1 : b[1] < a[1] ? -1 : 0)).map(([owner]) => owner),
+    certain: sent.size > 0 && fell.length === sent.size && explained >= received,
+  };
 }
 
 /**
@@ -123,7 +129,7 @@ function sender(tx, asset, recipient) {
     const from = solSender(tx, recipient);
     if (from) return from;
   } else {
-    const [from] = tokenSources(tx, asset, recipient);
+    const [from] = tokenSources(tx, asset, recipient, 0n).sources;
     if (from) return from;
   }
   let who = null;
@@ -156,12 +162,13 @@ export function classify(invoice, txs) {
     if (received > 0n) {
       const keys = accountKeys(tx);
       const from = sender(tx, invoice.mint ?? SOL_KEY, invoice.recipient) ?? keys[0];
-      const sources = invoice.mint ? tokenSources(tx, invoice.mint, invoice.recipient) : [];
+      const { sources, certain } = invoice.mint ? tokenSources(tx, invoice.mint, invoice.recipient, received) : { sources: [], certain: true };
       payments.push({
         signature,
         from,
         // An address that did not sign was not the one authorising the payment, so it is a weak refund target.
         fromSigned: (sources.length > 1 ? sources : [from]).every((a) => signers(tx).has(a)),
+        ...(!certain && { fromCertain: false }),
         feePayer: keys[0],
         ...(sources.length > 1 && { sources }),
         amount: fromBaseUnits(received, invoice.decimals),
@@ -189,6 +196,7 @@ export function classify(invoice, txs) {
   if (missing) flags.push('TX_NOT_AVAILABLE');
   if (payments.some((p) => !p.fromSigned)) flags.push('PAYER_NOT_SIGNER');
   if (payments.some((p) => p.sources)) flags.push('SEVERAL_SOURCES');
+  if (payments.some((p) => p.fromCertain === false)) flags.push('PAYER_UNCERTAIN');
 
   return {
     id: invoice.id,
@@ -224,7 +232,10 @@ export function settle(invoice, result, fee = null) {
     const paid = toBaseUnits(p.amount, d);
     const back = paid < left ? paid : left;
     // With several sources nobody can say from chain data whose share the excess was.
-    refunds.push({ to: p.from, signed: p.fromSigned && !p.sources, amount: fromBaseUnits(back, d), signature: p.signature, ...(p.sources && { sources: p.sources }) });
+    refunds.push({
+      to: p.from, signed: p.fromSigned && !p.sources && p.fromCertain !== false, amount: fromBaseUnits(back, d), signature: p.signature,
+      ...(p.sources && { sources: p.sources }), ...(p.fromCertain === false && { uncertain: true, fromSigned: p.fromSigned }),
+    });
     left -= back;
   }
   return { action: 'refund', excess: fromBaseUnits(diff, d), refunds };
