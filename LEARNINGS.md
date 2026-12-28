@@ -4,8 +4,8 @@ Notes from building solpay-reconcile during Build Station: Winter Challenge. Eve
 
 | | Dec 10 | Now |
 |---|---|---|
-| Version | 0.1.0 | 0.5.4 |
-| Tests | 14 | 91 |
+| Version | 0.1.0 | 0.5.5 |
+| Tests | 14 | 92 |
 | My own devnet payments replayed in the tests | 0 | 84 (18 invoices, 60 of them on one) |
 | 3 invoices, 63 payments, one paid in 60 pieces | `check` dies on 429 | PAID. 107 s with an empty cache, 3.6 s after |
 
@@ -76,6 +76,8 @@ Then a reviewer built a transaction where a second USDC transfer went to someone
 The next synthetic test was worse. One wallet paid 1 USDC straight to the merchant, another paid 10 through a router whose balance ended unchanged. 0.5.2 told the merchant to refund the 1 USDC wallet 2. 0.5.3 gives no refund address unless the transfers into the merchant all came from accounts that ended with less and cover what arrived (`PAYER_UNCERTAIN` otherwise). None of the 228 mainnet transactions trips it.
 
 0.5.3 still had a two-transfer hole: A sends B 10, B sends the merchant 11. B lost 1 and was told to get 2 back. 0.5.4 counts a source only for what it actually lost, and doesn't trust a source that was paid in the same transaction.
+
+That check went blind once more: if the money reached the source through a token account opened and closed in the same transaction, the account isn't in the before or after balances, and I was throwing its transfer away. Balances before and after a transaction don't show accounts that only lived inside it. 0.5.5 keeps those transfers.
 
 What I took from it: test the line a merchant acts on, not the field that feeds it. And a sample you filtered can't find bugs in what you filtered out.
 
