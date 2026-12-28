@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { replayNode, devnetSet, mainnetSet, runCheck, score, parseCsv, versionSrc, VERSIONS } from '../bench/run.mjs';
+import { readFileSync } from 'node:fs';
+import { replayNode, devnetSet, mainnetSet, overpaid, runCheck, runDue, score, scoreDue, parseCsv, versionSrc, VERSIONS } from '../bench/run.mjs';
+import { label } from '../bench/fetch-mainnet.mjs';
 
 const HERE = fileURLToPath(new URL('../src/', import.meta.url));
 const hasHistory = (() => {
@@ -59,4 +61,53 @@ test('mainnet sample under 0.1.0 names the fee payer on every relayed payment', 
   const s = score(await runCheck(versionSrc(VERSIONS[0].commit), set), set.truth);
   assert.equal(s['third-party'].wrong.length, s['third-party'].n);
   assert.deepEqual(s['self-paid'].wrong, []);
+});
+
+test('bench modules can be imported by a command that has its own flags', () => {
+  const url = new URL('../bench/run.mjs', import.meta.url).href;
+  execFileSync(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(url)})`, '--', '--json'], { windowsHide: true, stdio: 'pipe' });
+});
+
+test('recorded mainnet sample keeps no memos, program logs, RPC address or unpicked signatures', () => {
+  const sample = JSON.parse(readFileSync(new URL('../bench/mainnet/sample.json', import.meta.url), 'utf8'));
+  const pages = JSON.parse(readFileSync(new URL('../bench/mainnet/signature-pages.json', import.meta.url), 'utf8'));
+  assert.equal(sample.rpc, undefined);
+  assert.equal(pages.rpc, undefined);
+  const picked = new Set(sample.labels.map((l) => l.signature));
+  for (const list of Object.values(pages.pages)) for (const s of list) {
+    assert.ok(picked.has(s.signature), s.signature);
+    assert.equal(s.memo, null);
+  }
+  for (const tx of Object.values(sample.transactions)) {
+    assert.equal(tx.meta.logMessages, undefined);
+    const all = [...tx.transaction.message.instructions, ...(tx.meta.innerInstructions ?? []).flatMap((g) => g.instructions)];
+    for (const ix of all) if (ix.program === 'spl-memo') assert.equal(ix.parsed, '');
+  }
+});
+
+test('stored mainnet labels match what label() says today', () => {
+  const sample = JSON.parse(readFileSync(new URL('../bench/mainnet/sample.json', import.meta.url), 'utf8'));
+  for (const l of sample.labels) assert.equal(l.kind, label(sample.transactions[l.signature]).kind, l.signature);
+});
+
+test('due on overpaid mainnet invoices: no plain refund line when the source did not sign', async () => {
+  const set = overpaid(mainnetSet());
+  const now = scoreDue(await runDue(HERE, set), set.truth);
+  assert.equal(now['not-signed'].n, 28);
+  assert.deepEqual(now['not-signed'].wrong, []);
+  assert.deepEqual(now.signed.wrong, []);
+  assert.equal(now.signed.n, 200);
+});
+
+test('due under 0.4.0 still printed a plain refund address for every unsigned source', { skip: !hasHistory && 'no git history' }, async () => {
+  const set = overpaid(mainnetSet());
+  const old = scoreDue(await runDue(versionSrc('58deee3'), set), set.truth);
+  assert.equal(old['not-signed'].wrong.length, 28);
+});
+
+test('current code names every source of a several-source payment, in the CSV and in due', async () => {
+  const set = mainnetSet();
+  assert.deepEqual(score(await runCheck(HERE, set), set.truth)['several-sources'], { n: 17, wrong: [] });
+  const o = overpaid(set);
+  assert.deepEqual(scoreDue(await runDue(HERE, o), o.truth)['several-sources'], { n: 17, wrong: [] });
 });

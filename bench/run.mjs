@@ -7,7 +7,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { label } from './fetch-mainnet.mjs';
+import { fromBaseUnits, toBaseUnits } from '../src/tokens.js';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const read = (p) => JSON.parse(readFileSync(join(ROOT, p), 'utf8'));
@@ -22,6 +22,7 @@ export const VERSIONS = [
   { version: '0.4.2', commit: 'b213e0d' },
   { version: '0.4.3', commit: '82a4264' },
   { version: '0.5.0', commit: 'e55c1ef' },
+  { version: '0.5.1', commit: '4ffa03a' },
 ];
 
 /** The four devnet runs merged into one node, with what I sent for each invoice. */
@@ -50,17 +51,17 @@ export function mainnetSet() {
   const kinds = { 'fee-paid-by-other': ['third-party'], 'self-paid': ['self-paid'], 'several-payers': ['several-payers'], 'authority-not-signer': ['not-signed'] };
   const invoices = [];
   const truth = [];
-  // Labels are recomputed from the stored transactions, so a change to label() reaches old samples too.
-  s.labels.map((l) => ({ signature: l.signature, ...label(s.transactions[l.signature]) })).filter((l) => !l.skip).forEach((l, n) => {
+  s.labels.forEach((l, n) => {
     const id = `M-${String(n + 1).padStart(3, '0')}`;
-    const amount = (Number(l.amount) / 1e6).toFixed(6).replace(/\.?0+$/, '');
+    const amount = fromBaseUnits(BigInt(l.amount), 6);
+    const categories = [...kinds[l.kind], ...(l.kind === 'authority-not-signer' && l.payers.length > 1 ? ['several-sources'] : [])];
     invoices.push({
       id, cluster: 'mainnet-beta', recipient: l.recipient, token: 'USDC', mint: s.mint, decimals: 6, amount,
       // Not on chain: the payment is linked by signature, as `attach` does for a transfer without the reference.
       reference: `Ref${id.slice(2)}${'1'.repeat(40)}`.slice(0, 44),
       attached: [l.signature],
     });
-    truth.push({ id, status: 'PAID', received: amount, payers: l.payers, categories: kinds[l.kind], kind: l.kind, signature: l.signature, ...(l.kind === 'authority-not-signer' && { flag: 'PAYER_NOT_SIGNER' }) });
+    truth.push({ id, status: 'PAID', received: amount, payers: l.payers, categories, kind: l.kind, signature: l.signature });
   });
   return { name: 'mainnet', run: { signatures: {}, transactions: s.transactions, mints: s.mints, epochInfo: s.epochInfo }, invoices, truth };
 }
@@ -124,20 +125,70 @@ export function parseCsv(text) {
   return body.map((r) => Object.fromEntries(head.map((h, i) => [h, r[i]])));
 }
 
-/** `check --csv` of the CLI in `srcDir`, against a replay of `set`. */
-export async function runCheck(srcDir, set) {
+async function runCli(srcDir, set, args) {
   const node = await replayNode(set.run);
   const dir = mkdtempSync(join(tmpdir(), 'solpay-bench-run-'));
   try {
     writeFileSync(join(dir, 'invoices.json'), JSON.stringify(set.invoices));
-    await new Promise((ok, fail) => execFile(process.execPath,
-      [join(srcDir, 'cli.js'), 'check', '--file', join(dir, 'invoices.json'), '--rpc', node.url, '--csv', join(dir, 'out.csv')],
-      { windowsHide: true, maxBuffer: 1 << 26 }, (err, _o, stderr) => (err ? fail(new Error(stderr || err.message)) : ok())));
-    return parseCsv(readFileSync(join(dir, 'out.csv'), 'utf8'));
+    const stdout = await new Promise((ok, fail) => execFile(process.execPath,
+      [join(srcDir, 'cli.js'), ...args(dir), '--file', join(dir, 'invoices.json'), '--rpc', node.url],
+      { windowsHide: true, maxBuffer: 1 << 26 }, (err, out, stderr) => (err ? fail(new Error(stderr || err.message)) : ok(out))));
+    return { dir, stdout, csv: () => readFileSync(join(dir, 'out.csv'), 'utf8') };
   } finally {
     node.close();
-    rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/** `check --csv` of the CLI in `srcDir`, against a replay of `set`. */
+export async function runCheck(srcDir, set) {
+  const r = await runCli(srcDir, set, (dir) => ['check', '--csv', join(dir, 'out.csv')]);
+  try { return parseCsv(r.csv()); } finally { rmSync(r.dir, { recursive: true, force: true }); }
+}
+
+/** The same invoices, each due 0.000001 less than what arrived, so `due` has an excess to send back. */
+export function overpaid(set) {
+  const invoices = set.invoices.map((i) => ({ ...i, amount: fromBaseUnits(toBaseUnits(i.amount, i.decimals) - 1n, i.decimals) }));
+  const truth = set.truth.map((t) => ({ ...t, status: 'OVERPAID', categories: t.kind === 'authority-not-signer' ? t.categories : ['signed'] }));
+  return { ...set, name: `${set.name}, overpaid`, invoices, truth };
+}
+
+/** `due` output per invoice: refund lines it prints plainly, held ones, and every address it mentions. */
+export async function runDue(srcDir, set) {
+  const { dir, stdout } = await runCli(srcDir, set, () => ['due']);
+  rmSync(dir, { recursive: true, force: true });
+  const out = {};
+  let cur;
+  for (const line of stdout.split(/\r?\n/)) {
+    const head = line.match(/^(\S+)\s+(OVERPAID|UNDERPAID)\b/);
+    if (head) { cur = out[head[1]] = { plain: [], held: 0, mentioned: [] }; continue; }
+    if (!cur) continue;
+    const plain = line.match(/^\s+refund \S+ to (\S+)/);
+    if (plain) cur.plain.push(plain[1]);
+    if (/^\s+refund \S+, confirm/.test(line)) cur.held++;
+    cur.mentioned.push(...(line.match(/[1-9A-HJ-NP-Za-km-z]{32,44}/g) ?? []));
+  }
+  return out;
+}
+
+/**
+ * not-signed: wrong if `due` prints a plain refund line. several-sources: wrong unless every wallet
+ * that funded the payment is named. signed: wrong unless the one plain line goes to the sender.
+ */
+export function scoreDue(out, truth) {
+  const res = {};
+  for (const t of truth) {
+    const o = out[t.id] ?? { plain: [], held: 0, mentioned: [] };
+    for (const c of t.categories) {
+      let why = '';
+      if (c === 'not-signed') why = o.plain.length ? `plain refund to ${o.plain[0].slice(0, 8)}` : '';
+      else if (c === 'several-sources') { const miss = t.payers.filter((p) => !o.mentioned.includes(p)); why = miss.length ? `${miss.length} of ${t.payers.length} sources not named` : ''; }
+      else why = o.plain.length === 1 && t.payers.includes(o.plain[0]) && !o.held ? '' : `plain ${o.plain.map((p) => p.slice(0, 8)).join(' ') || 'none'}, held ${o.held}`;
+      res[c] ??= { n: 0, wrong: [] };
+      res[c].n++;
+      if (why) res[c].wrong.push({ id: t.id, why });
+    }
+  }
+  return res;
 }
 
 /** Per category: how many invoices, and which ones got a wrong status, amount or payer column. */
@@ -150,15 +201,18 @@ export function score(rows, truth) {
     else {
       if (r.status !== t.status) why.push(`status ${r.status}`);
       if (Number(r.received) !== Number(t.received)) why.push(`received ${r.received}`);
-      const named = r.payer ? r.payer.split(' ') : [];
-      // Money that left an account nobody signed for: the only right answer is to hold the refund and ask.
-      if (t.flag) { if (!r.flags.split(' ').includes(t.flag)) why.push(`no ${t.flag}, payer ${named.map((p) => p.slice(0, 8)).join(' ')}`); }
-      else if (named.length !== t.payers.length || !t.payers.every((p) => named.includes(p))) why.push(`payer ${named.map((p) => p.slice(0, 8)).join(' ')}`);
     }
+    const named = r?.payer ? r.payer.split(' ') : [];
+    const payerWrong = named.length !== t.payers.length || !t.payers.every((p) => named.includes(p));
     for (const c of t.categories) {
+      // Unsigned source: the CSV only has to carry the warning. Several sources: every one of them is named.
+      const extra = c === 'not-signed' ? (r && !r.flags.split(' ').includes('PAYER_NOT_SIGNER') ? ['no PAYER_NOT_SIGNER'] : [])
+        : c === 'several-sources' ? (payerWrong ? [`named ${named.length} of ${t.payers.length} sources`] : [])
+        : (payerWrong ? [`payer ${named.map((p) => p.slice(0, 8)).join(' ')}`] : []);
+      const all = c === 'several-sources' ? extra : [...why, ...extra];
       out[c] ??= { n: 0, wrong: [] };
       out[c].n++;
-      if (why.length) out[c].wrong.push({ id: t.id, why: why.join(', ') });
+      if (all.length) out[c].wrong.push({ id: t.id, why: all.join(', ') });
     }
   }
   return out;
@@ -168,19 +222,25 @@ async function main() {
   const sets = [devnetSet()];
   if (existsSync(join(ROOT, 'bench/mainnet/sample.json'))) sets.push(mainnetSet());
   const versions = [...VERSIONS.map((v) => ({ ...v, src: versionSrc(v.commit) })), { version: 'working tree', commit: null, src: join(ROOT, 'src') }];
+  // `due` only learned to name refund addresses in 0.3.0.
+  const withDue = versions.slice(VERSIONS.findIndex((v) => v.version === '0.3.0'));
+  const dueSets = sets.filter((s) => s.name === 'mainnet').map(overpaid);
   const results = [];
   for (const v of versions) {
     const row = { version: v.version, commit: v.commit, sets: {} };
-    for (const set of sets) row.sets[set.name] = score(await runCheck(v.src, set), set.truth);
+    for (const set of sets) row.sets[`check, ${set.name}`] = score(await runCheck(v.src, set), set.truth);
+    if (withDue.includes(v)) for (const set of dueSets) row.sets[`due, ${set.name}`] = scoreDue(await runDue(v.src, set), set.truth);
     results.push(row);
   }
   if (process.argv.includes('--json')) { console.log(JSON.stringify(results, null, 1)); return; }
-  for (const set of sets) {
-    const cats = [...new Set(results.flatMap((r) => Object.keys(r.sets[set.name])))];
-    console.log(`\n${set.name}: wrong invoices / invoices in the category`);
-    console.log(['version', ...cats].map((c) => c.padEnd(16)).join(''));
-    for (const r of results) console.log([r.version, ...cats.map((c) => { const x = r.sets[set.name][c]; return `${x.wrong.length}/${x.n}`; })].map((c) => c.padEnd(16)).join(''));
-    const now = results.at(-1).sets[set.name];
+  for (const name of [...new Set(results.flatMap((r) => Object.keys(r.sets)))]) {
+    const rows = results.filter((r) => r.sets[name]);
+    const cats = [...new Set(rows.flatMap((r) => Object.keys(r.sets[name])))];
+    console.log(`
+${name}: wrong invoices / invoices in the category`);
+    console.log(['version', ...cats].map((c) => c.padEnd(17)).join(''));
+    for (const r of rows) console.log([r.version, ...cats.map((c) => { const x = r.sets[name][c]; return `${x.wrong.length}/${x.n}`; })].map((c) => c.padEnd(17)).join(''));
+    const now = rows.at(-1).sets[name];
     for (const c of cats) for (const w of now[c].wrong) console.log(`  still wrong, ${c}: ${w.id} (${w.why})`);
   }
 }

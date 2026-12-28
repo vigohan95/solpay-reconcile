@@ -1,29 +1,39 @@
 #!/usr/bin/env node
 // Pulls recent mainnet USDC transfers from a public RPC, read-only, and keeps the ones the
-// bench can label without guessing. Every response it kept is written as returned.
+// bench can label without guessing. Memos and program logs are dropped before writing.
 // Usage: node bench/fetch-mainnet.mjs [--rpc url] [--want 100] [--mint-scan 600] [--per-relayer 10] [--max 3000]
-import { writeFileSync, mkdirSync } from 'node:fs';
+//        node bench/fetch-mainnet.mjs --rewrite   scrub and relabel the files already in bench/mainnet/
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { makeRpc, transaction } from '../src/rpc.js';
 
 const USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
-const { values: opt } = parseArgs({
-  options: {
-    rpc: { type: 'string', default: 'https://api.mainnet-beta.solana.com' },
-    want: { type: 'string', default: '100' },
-    max: { type: 'string', default: '3000' },
-    'mint-scan': { type: 'string', default: '600' },
-    'per-relayer': { type: 'string', default: '10' },
-    out: { type: 'string', default: fileURLToPath(new URL('./mainnet/', import.meta.url)) },
-  },
-});
-const want = Number(opt.want);
-const rpc = makeRpc(opt.rpc, { retries: 6 });
+const PUBLIC_RPC = 'https://api.mainnet-beta.solana.com';
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const keyOf = (k) => (typeof k === 'string' ? k : k.pubkey);
+
+// Memos and program logs carry order ids and notes the bench never reads. The memo
+// instruction stays in place so inner instruction indexes still line up.
+export function scrub(tx) {
+  const out = structuredClone(tx);
+  delete out.meta.logMessages;
+  const all = [...out.transaction.message.instructions, ...(out.meta.innerInstructions ?? []).flatMap((g) => g.instructions)];
+  for (const ix of all) if (ix.program === 'spl-memo') ix.parsed = '';
+  return out;
+}
+
+// Only the signature-list entries of transactions that made it into the sample, memo blanked.
+export function slimPages(pages, picked) {
+  const out = {};
+  for (const [address, list] of Object.entries(pages)) {
+    const keep = list.filter((s) => picked.has(s.signature)).map((s) => ({ ...s, memo: null }));
+    if (keep.length) out[address] = keep;
+  }
+  return out;
+}
 
 // Who moved USDC to whom, by instruction. The owner of the source account is the label;
 // the code under test never reads it this way for tokens.
@@ -58,7 +68,7 @@ export function usdcTransfers(tx) {
 
 const signerSet = (tx) => new Set(tx.transaction.message.accountKeys.filter((k) => k.signer).map(keyOf));
 
-// One merchant, money from wallets that are not the merchant. Returns null when the tx is not that shape.
+// One merchant, money from wallets that are not the merchant. Returns { skip } when the tx is not that shape.
 export function label(tx) {
   if (tx.meta?.err) return { skip: 'failed' };
   const fp = keyOf(tx.transaction.message.accountKeys[0]);
@@ -87,7 +97,48 @@ export function label(tx) {
   return { recipient, payers, feePayer: fp, amount: String(into.reduce((s, m) => s + BigInt(m.amount), 0n)), kind };
 }
 
+const named = (url) => (url === PUBLIC_RPC ? PUBLIC_RPC : 'custom endpoint');
+
+function rewrite(dir) {
+  const read = (f) => JSON.parse(readFileSync(join(dir, f), 'utf8'));
+  const sample = read('sample.json');
+  const pages = read('signature-pages.json');
+  const relabeled = [];
+  const labels = sample.labels.map((l) => {
+    const now = label(sample.transactions[l.signature]);
+    if (now.kind !== l.kind) relabeled.push({ signature: l.signature, was: l.kind, now: now.kind });
+    return { signature: l.signature, found: l.found, ...now };
+  });
+  const picked = new Set(labels.map((l) => l.signature));
+  const changes = [...(sample.changes ?? [])];
+  if (relabeled.length) changes.push({ on: new Date().toISOString().slice(0, 10), why: 'label() now checks for an unsigned source before several payers', relabeled });
+  const { rpc, transactions, labels: _l, changes: _c, source, ...rest } = sample;
+  writeFileSync(join(dir, 'sample.json'), JSON.stringify({
+    ...rest, source: source ?? named(rpc), labels, changes,
+    transactions: Object.fromEntries(Object.entries(transactions).map(([sig, tx]) => [sig, scrub(tx)])),
+  }) + '\n');
+  const { rpc: prpc, pages: p, source: psource, ...prest } = pages;
+  writeFileSync(join(dir, 'signature-pages.json'), JSON.stringify({ ...prest, source: psource ?? named(prpc), pages: slimPages(p, picked) }) + '\n');
+  console.error(`rewrote ${labels.length} labels, ${relabeled.length} relabeled`);
+}
+
 async function main() {
+  const { values: opt } = parseArgs({
+    options: {
+      rpc: { type: 'string', default: PUBLIC_RPC },
+      want: { type: 'string', default: '100' },
+      max: { type: 'string', default: '3000' },
+      'mint-scan': { type: 'string', default: '600' },
+      'per-relayer': { type: 'string', default: '10' },
+      out: { type: 'string', default: fileURLToPath(new URL('./mainnet/', import.meta.url)) },
+      rewrite: { type: 'boolean', default: false },
+    },
+  });
+  if (opt.rewrite) return rewrite(opt.out);
+  const want = Number(opt.want);
+  const rpc = makeRpc(opt.rpc, { retries: 6 });
+  // A custom endpoint URL can carry an API key, so only the public one is named in the output.
+  const source = named(opt.rpc);
   mkdirSync(opt.out, { recursive: true });
   const recorded = new Date().toISOString();
   const pages = {};
@@ -100,8 +151,10 @@ async function main() {
   let scanned = 0;
   const save = async (final) => {
     const extra = final ? { mints: { [USDC]: await rpc('getAccountInfo', [USDC, { encoding: 'jsonParsed' }]) }, epochInfo: await rpc('getEpochInfo', []) } : {};
-    writeFileSync(join(opt.out, 'signature-pages.json'), JSON.stringify({ recorded, rpc: opt.rpc, pages }) + '\n');
-    writeFileSync(join(opt.out, 'sample.json'), JSON.stringify({ recorded, rpc: opt.rpc, mint: USDC, scanned, skipped, labels, ...extra, transactions: kept }) + '\n');
+    const picked = new Set(Object.keys(kept));
+    const txs = Object.fromEntries(Object.entries(kept).map(([sig, tx]) => [sig, scrub(tx)]));
+    writeFileSync(join(opt.out, 'signature-pages.json'), JSON.stringify({ recorded, source, pages: slimPages(pages, picked) }) + '\n');
+    writeFileSync(join(opt.out, 'sample.json'), JSON.stringify({ recorded, source, mint: USDC, scanned, skipped, labels, ...extra, transactions: txs }) + '\n');
   };
   // Scan one address's recent signatures; `cap` per address keeps one busy relayer from filling the sample.
   const scan = async (address, limit, cap, max) => {
@@ -138,4 +191,4 @@ async function main() {
   console.error(`done: scanned ${scanned}; ${report()}`);
 }
 
-if (import.meta.url === pathToFileURL(resolve(process.argv[1] ?? "")).href) await main();
+if (import.meta.url === pathToFileURL(resolve(process.argv[1] ?? '')).href) await main();
